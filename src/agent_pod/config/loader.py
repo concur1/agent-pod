@@ -92,7 +92,10 @@ def get_user_config() -> UserConfig:
         if config is None:
             continue
         merged = UserConfig.model_validate(
-            _deep_merge(merged.model_dump(exclude_none=True), config.model_dump(exclude_none=True))
+            _deep_merge(
+                merged.model_dump(exclude_none=True),
+                config.model_dump(exclude_none=True, exclude_unset=True),
+            )
         )
 
     if merged.agent is not None and merged.agent not in load_agent_configs():

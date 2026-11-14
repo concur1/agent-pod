@@ -8,7 +8,8 @@ How agent-pod handles your repository — ephemeral sessions vs direct mode.
 
 ## Ephemeral vs direct
 
-The `ephemeral` field (default off) selects where the agent works:
+The `ephemeral` field (default on, overridable per run with
+`--ephemeral`/`--no-ephemeral`) selects where the agent works:
 
 - **Direct (`ephemeral: false`, or not a git repo):** your working directory
   is mounted at `/sandbox`, and edits are immediately visible to the host.
@@ -25,7 +26,8 @@ ever reach the host**: uncommitted edits, untracked files, and your host's
 working tree stay out of the container entirely.
 
 Enable it, and fold a session's branch back in on the host, per the
-[How to work in git](../guides/git.md) guide.
+[How to work in git](../guides/git.md) guide. Pass `--no-ephemeral` (or set
+`ephemeral: false`) to work directly on the host tree instead.
 
 ## The worktree lifecycle
 

@@ -58,6 +58,9 @@ profiles:                 # (2)!
 - `--settings-file HOST_PATH` — pi settings used when building the sandbox
   image (defaults to `~/.pi/settings.json`). Its `packages` list is installed
   into the image at build time.
+- `--ephemeral / --no-ephemeral` — override the config's `ephemeral` setting
+  for this run: `--no-ephemeral` mounts the working tree directly at
+  `/sandbox` instead of the container working in its own branch/worktree.
 - `--context-file HOST_PATH[:NAME]` — mount a file into the agent and
   reference it from the generated instructions. Repeatable. This is sugar for
   a `files:` entry with `context: true` — the generic form, which behaves
@@ -84,14 +87,15 @@ launch it:
   (currently full outbound, host network disabled, podman default
   capabilities).
 
-It accepts an optional profile positional, `--agent`, `--session`, and
-`--context-file` so you can preview the exact run.
+It accepts an optional profile positional, `--agent`, `--session`,
+`--ephemeral`/`--no-ephemeral`, and `--context-file` so you can preview the
+exact run.
 
 ## `context` options
 
 `ap context [profile]` prints the exact AGENTS.md a run mounts for the agent
 (the same inputs as `ap plan` — profile positional, `--agent`, `--session`,
-`--context-file`). It is the agent's actual starting context, not a summary
+`--ephemeral`/`--no-ephemeral`, `--context-file`). It is the agent's actual starting context, not a summary
 screen: the profile's custom `prompt` (if set), the version-control section
 (ephemeral mode only), and the context file sections, then the sandbox grants —
 mounts with secrets flagged,

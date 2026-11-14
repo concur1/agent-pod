@@ -357,14 +357,14 @@ class ProfileConfig(BaseModel):
         examples=["dev"],
         description="Default --session value.",
     )
-    ephemeral: bool | None = Field(
-        default=None,
+    ephemeral: bool = Field(
+        default=True,
         examples=[True],
         description=(
             "Ephemeral git sessions: in a git repo, mount the .git read-write so the "
             "container creates its own per-session worktree on it — only committed "
-            "files reach the host. Default false: the working tree is mounted directly "
-            "at /sandbox."
+            "files reach the host. Default true; `ephemeral: false` (`ap run "
+            "--no-ephemeral`) mounts the working tree directly at /sandbox."
         ),
     )
     flake: FlakeOverrides | None = Field(
@@ -452,7 +452,8 @@ class ProfileConfig(BaseModel):
         same container path replaces an earlier one).
         """
         merged = deep_merge(
-            self.model_dump(exclude_none=True), overlay.model_dump(exclude_none=True)
+            self.model_dump(exclude_none=True),
+            overlay.model_dump(exclude_none=True, exclude_unset=True),
         )
         if overlay.files:
             merged["files"] = [f.model_dump(exclude_none=True) for f in (self.files or [])] + [

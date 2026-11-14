@@ -21,13 +21,14 @@
 # session: dev
 #   (removed — bashing in is now `ap shell`, not a config flag)
 # ephemeral: true
-#   Ephemeral git sessions (default false). In a git repo with at least one
+#   Ephemeral git sessions (default true; `ap run --no-ephemeral` overrides it).
+#   In a git repo with at least one
 #   commit, `true` mounts the repo's `.git` read-write at /repo/.git and the
 #   container creates its own per-session worktree at /sandbox on branch
 #   agent/<profile>/<session> (forked from your current HEAD). Only committed
 #   files ever reach the host — uncommitted/untracked work stays in the pod —
 #   and the host working tree is never touched. `false` (or not a git repo)
-#   mounts your working directory directly at /sandbox as before.
+#   mounts your working directory directly at /sandbox instead.
 # context_files:
 #   - docs/notes.md
 #   - docs/api.md:api.md

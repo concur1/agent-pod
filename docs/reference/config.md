@@ -30,7 +30,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `extra_args` | `list[str] \| null` | `null` | Default extra args forwarded to the agent. |
 | `settings_file` | `str \| null` | `null` | Default `--settings-file` path. |
 | `session` | `str \| null` | `null` | Default --session value. |
-| `ephemeral` | `bool \| null` | `null` | Ephemeral git sessions: in a git repo, mount the .git read-write so the container creates its own per-session worktree on it — only committed files reach the host. Default false: the working tree is mounted directly at /sandbox. |
+| `ephemeral` | `bool` | `true` | Ephemeral git sessions: in a git repo, mount the .git read-write so the container creates its own per-session worktree on it — only committed files reach the host. Default true; `ephemeral: false` (`ap run --no-ephemeral`) mounts the working tree directly at /sandbox. |
 | `flake` | `FlakeOverrides \| null` | `null` | Override of the agent's `flake` config (see AgentConfig.flake). |
 | `extra_packages` | `list[str] \| null` | `null` | Nix packages to add to the agent's flake image (shorthand for `flake.extra_packages`, so it applies to whichever agent is run). A single string is accepted as a one-item list. |
 | `allow_unfree` | `bool \| null` | `null` | Shorthand for `flake.allow_unfree`: allow unfree nixpkgs packages in the agent image. |

@@ -676,6 +676,21 @@ class TestRunProfiles:
 
     @patch("agent_pod.cli.humanized_id", return_value="crisp-lamp")
     @patch("agent_pod.cli.run_agent")
+    def test_ephemeral_defaults_true_and_cli_flag_overrides(
+        self, mock_run_agent, mock_humanized, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        self._write_config(tmp_path, "profiles:\n  fixes:\n    agent: pi\n")
+        with patch.object(sys, "argv", ["ap", "run", "fixes"]):
+            main()
+        assert mock_run_agent.call_args.kwargs["user_cfg"].ephemeral is True
+        with patch.object(sys, "argv", ["ap", "run", "fixes", "--no-ephemeral"]):
+            main()
+        assert mock_run_agent.call_args.kwargs["user_cfg"].ephemeral is False
+
+    @patch("agent_pod.cli.humanized_id", return_value="crisp-lamp")
+    @patch("agent_pod.cli.run_agent")
     def test_default_profile_resolves_agent(
         self, mock_run_agent, mock_humanized, tmp_path, monkeypatch
     ):

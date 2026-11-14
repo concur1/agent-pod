@@ -171,6 +171,8 @@ def _resolve_target(
     """
     user_cfg = get_user_config()
     profile, eff = _effective_user_config(user_cfg, args.profile)
+    if args.ephemeral is not None:
+        eff = eff.model_copy(update={"ephemeral": args.ephemeral})
     agent = _resolve_agent(args.agent, eff, subcommand)
     context_file_args = (
         args.context_file if args.context_file is not None else (eff.context_files or [])
@@ -522,6 +524,16 @@ def main() -> None:
             "map to a stable `agent/<profile>/<session>` branch (resume re-checks "
             "it out); otherwise each run gets a fresh humanized session name "
             "(e.g. crisp-lamp) and its own branch."
+        ),
+    )
+    _TARGET_OPTIONS.add_argument(
+        "--ephemeral",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Ephemeral git sessions (default: the config's `ephemeral`, else true): "
+            "the container works in its own branch/worktree on the repo's .git. "
+            "--no-ephemeral mounts the working tree directly at /sandbox."
         ),
     )
     _TARGET_OPTIONS.add_argument(
