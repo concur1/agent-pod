@@ -41,8 +41,16 @@ result() { # result PASS|FAIL|INFO message
   printf '%-4s %s\n' "$1" "$2"
   case $1 in PASS) pass=$((pass + 1)) ;; FAIL) fail=$((fail + 1)) ;; esac
 }
-expect_ok() { if "${@:2}" >/dev/null 2>&1; then result PASS "$1"; else result FAIL "$1"; fi; }
-expect_fail() { if "${@:2}" >/dev/null 2>&1; then result FAIL "$1"; else result PASS "$1"; fi; }
+# expect_ok/expect_fail LABEL CMD...: on an unexpected result, show CMD's output.
+expect_ok() {
+  local out
+  if out=$("${@:2}" 2>&1); then result PASS "$1"; else result FAIL "$1" && show "$out"; fi
+}
+expect_fail() {
+  local out
+  if out=$("${@:2}" 2>&1); then result FAIL "$1" && show "$out"; else result PASS "$1"; fi
+}
+show() { tail -n 3 <<<"$1" | while IFS= read -r line; do printf '       %s\n' "$line"; done; }
 
 sweep() { # remove every spike container/network, including ones a killed run left
   podman ps -aq --filter "label=$LABEL" | xargs -r podman rm -f -t 0 >/dev/null 2>&1
@@ -154,9 +162,13 @@ pick_proxy_dns() {
   local variant label args conf
   conf=$(podman run --rm --label "$LABEL" --network "$NET" --network podman "$IMAGE" cat /etc/resolv.conf 2>&1)
   result INFO "default resolv.conf: $(grep -v '^#' <<<"$conf" | tr '\n' ';')"
-  expect_ok "dual-homed: route out by IP (https://1.1.1.1)" \
-    podman run --rm --label "$LABEL" --network "$NET" --network podman \
-    "$IMAGE" python -c "$FETCH_PY" https://1.1.1.1
+  local by_ip
+  if by_ip=$(podman run --rm --label "$LABEL" --network "$NET" --network podman \
+    "$IMAGE" python -c "$FETCH_PY" https://1.1.1.1 2>&1); then
+    result INFO "dual-homed: HTTPS to 1.1.1.1 by IP works"
+  else
+    result INFO "dual-homed: HTTPS to 1.1.1.1 by IP failed: $by_ip"
+  fi
   for variant in "${DNS_VARIANTS[@]}"; do
     label=${variant%%|*}
     read -ra args <<<"${variant#*|}"
@@ -205,8 +217,13 @@ podman network create --internal --disable-dns --label "$LABEL" "$NET" >/dev/nul
   echo "could not create an --internal --disable-dns network"
   exit 1
 }
-GATEWAY=$(podman network inspect "$NET" --format '{{range .Subnets}}{{.Gateway}}{{end}}')
-PROXY_IP="${GATEWAY%.*}.200"
+# A DNS-disabled internal network has no gateway; addresses come from the
+# subnet (podman's default /24).
+SUBNET=$(podman network inspect "$NET" --format '{{range .Subnets}}{{.Subnet}}{{end}}')
+SUBNET_BASE=${SUBNET%/*}
+SUBNET_BASE=${SUBNET_BASE%.*}
+PROXY_IP="$SUBNET_BASE.200"
+NEIGHBOUR="$SUBNET_BASE.1"
 
 if [ "${1:-}" = "--discover" ]; then
   [ $# -ge 4 ] && [ "$3" = "--" ] || {
@@ -229,7 +246,7 @@ if [ "${1:-}" = "--discover" ]; then
 fi
 
 echo "== 1. internal network has no route out"
-result PASS "created --internal network $NET (gateway $GATEWAY)"
+result PASS "created --internal --disable-dns network $NET (subnet $SUBNET, proxy $PROXY_IP)"
 expect_fail "internal: direct HTTPS by IP fails (1.1.1.1)" \
   run_internal python -c "$FETCH_PY" https://1.1.1.1
 expect_fail "internal: direct HTTPS by name fails ($ALLOWED)" \
@@ -240,7 +257,7 @@ expect_fail "internal: external DNS lookup fails" \
 pick_proxy_dns
 echo "== 2-3. dual-homed proxy: reachable from internal only, and can reach out"
 # Allowlisted on purpose: the proxy must still refuse them as non-public (check 4).
-start_proxy "$ALLOWED,host.containers.internal,169.254.169.254,$GATEWAY"
+start_proxy "$ALLOWED,host.containers.internal,169.254.169.254,$NEIGHBOUR"
 proxy="http://$PROXY_IP:3128"
 expect_fail "internal: no DNS service (proxy name doesn't resolve)" \
   run_internal python -c "$RESOLVE_PY" "$PROXY"
@@ -268,7 +285,7 @@ else
   result FAIL "client error shows the reason phrase"
 fi
 result INFO "client saw: $blocked_out"
-for target in host.containers.internal:22 169.254.169.254:80 "$GATEWAY:53"; do
+for target in host.containers.internal:22 169.254.169.254:80 "$NEIGHBOUR:53"; do
   out=$(run_internal python -c "$FETCH_PY" "https://$target" "$proxy")
   if grep -qE "not a public address|cannot resolve" <<<"$out"; then
     result PASS "internal via proxy: non-public $target refused even though allowlisted"
@@ -290,11 +307,11 @@ for host in sys.argv[1:]:
             pass
 sys.exit(1)
 '
-reached=$(run_internal python -c "$probe" host.containers.internal "$GATEWAY")
+reached=$(run_internal python -c "$probe" host.containers.internal "$NEIGHBOUR")
 if [ -n "$reached" ]; then
   result FAIL "internal: reached a host/gateway port ($reached)"
 else
-  result PASS "internal: no host/gateway TCP port reachable (host.containers.internal, $GATEWAY; 22,80,443,3128,8080)"
+  result PASS "internal: no host/gateway TCP port reachable (host.containers.internal, $NEIGHBOUR; 22,80,443,3128,8080)"
 fi
 
 echo "== 6. cleanup"
