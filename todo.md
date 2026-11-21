@@ -22,6 +22,8 @@
 
 - [ ] analytics agent = a bundled profile, not new code — a profile that mounts session state read-only (`~/.config/container-agents/<agent>/<session>/` state dirs + `agent/<profile>/<session>` branches) and a prompt file to cluster recurring errors from transcripts. Deliver: (a) analyst prompt file, (b) example `analytics:` profile in docs/init. Transcripts now persist as session state for pi, claude (`projects`) and opencode (`data`)
 - [ ] transcript scanner = the small parser that feeds the analytics item above: parse session JSONL (pi `~/.pi/agent/sessions/<session>/*.jsonl` — `message`/`toolCall`/`toolResult`/`fetch`/`search` events; claude `~/.claude/projects/<cwd>/<session>.jsonl`) and cluster recurring tool failures / errors into ranked optimisation candidates (e.g. repeated `find: command not found` → add findutils to the image). A tiny stdlib script + prompt, no framework
+- [ ] share claude's `projects` dir (transcripts + auto-memory) per repo, or at least its `memory/` subdir — today it is per-session state, so `claude --resume` and memory don't survive a new sandbox session (the handoff had to go through a committed HANDOFF.md)
+- [ ] sandbox can't run `make check`/`make test` under the default allowlist: uv needs pypi.org + files.pythonhosted.org for deps, and `.python-version` (3.11) isn't in the image (python3 is 3.14), so uv tries to download from github.com. Options: pre-seed the venv/uv cache in the image, bundle a PyPI allowlist preset, or loosen `.python-version`
 - [ ] pi extensions in a named volume to improve startup time? — open question; runtime extensions now bake into the image, so a volume likely only helps the nix/buildah cache instead
 
 ## Docs & maintenance
