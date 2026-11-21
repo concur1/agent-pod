@@ -3,8 +3,10 @@
 #
 # Checks, on this machine's podman (ideally rootless + netavark):
 #   1. a container on an `--internal` network has no route out (IP or DNS)
-#   2. it can still reach a sibling container by name, and that sibling's
-#      proxy port is NOT reachable from the default podman network
+#   2. it can reach a sibling container's static IP, and that sibling's proxy
+#      port is NOT reachable from the default podman network. The internal
+#      network has DNS disabled (no aardvark): nothing to exfiltrate through,
+#      and the dual-homed proxy then uses ordinary resolv.conf / --dns
 #   3. a container on both the internal and the default network can reach out
 #   4. an allowlisting CONNECT proxy on both networks lets the internal
 #      container reach allowed hosts only, the client error shows the proxy's
@@ -137,6 +139,8 @@ run_default() { podman run --rm --label "$LABEL" --network podman "$IMAGE" "$@";
 
 # DNS setups to try for the dual-homed proxy, first that resolves external names
 # wins. It needn't resolve container names: the agent reaches it by static IP.
+# (On a DNS-enabled network --dns only sets aardvark's upstreams, which an
+# internal network never forwards to — hence --disable-dns above.)
 DNS_VARIANTS=(
   "default (no --dns)|"
   "pasta forwarder (--dns 169.254.1.1)|--dns 169.254.1.1"
@@ -150,6 +154,9 @@ pick_proxy_dns() {
   local variant label args conf
   conf=$(podman run --rm --label "$LABEL" --network "$NET" --network podman "$IMAGE" cat /etc/resolv.conf 2>&1)
   result INFO "default resolv.conf: $(grep -v '^#' <<<"$conf" | tr '\n' ';')"
+  expect_ok "dual-homed: route out by IP (https://1.1.1.1)" \
+    podman run --rm --label "$LABEL" --network "$NET" --network podman \
+    "$IMAGE" python -c "$FETCH_PY" https://1.1.1.1
   for variant in "${DNS_VARIANTS[@]}"; do
     label=${variant%%|*}
     read -ra args <<<"${variant#*|}"
@@ -194,8 +201,8 @@ podman pull -q "$IMAGE" >/dev/null || {
   exit 1
 }
 
-podman network create --internal --label "$LABEL" "$NET" >/dev/null || {
-  echo "could not create an --internal network"
+podman network create --internal --disable-dns --label "$LABEL" "$NET" >/dev/null || {
+  echo "could not create an --internal --disable-dns network"
   exit 1
 }
 GATEWAY=$(podman network inspect "$NET" --format '{{range .Subnets}}{{.Gateway}}{{end}}')
@@ -235,7 +242,7 @@ echo "== 2-3. dual-homed proxy: reachable from internal only, and can reach out"
 # Allowlisted on purpose: the proxy must still refuse them as non-public (check 4).
 start_proxy "$ALLOWED,host.containers.internal,169.254.169.254,$GATEWAY"
 proxy="http://$PROXY_IP:3128"
-expect_ok "internal: resolves the proxy container by name" \
+expect_fail "internal: no DNS service (proxy name doesn't resolve)" \
   run_internal python -c "$RESOLVE_PY" "$PROXY"
 expect_ok "internal: reaches the proxy port" \
   run_internal python -c "$CONNECT_PY" "$PROXY_IP" 3128
