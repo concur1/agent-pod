@@ -59,6 +59,8 @@ network:
   allow:
     - api.deepseek.com  # DeepSeek
     - api.scaleway.ai   # Scaleway Generative APIs
+    - pypi.org          # uv: package index
+    - files.pythonhosted.org  # uv: package downloads
 extra_packages:
 - uv
 - ty
