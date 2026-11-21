@@ -21,9 +21,14 @@
 # Usage: scripts/spike-egress.sh [--discover IMAGE -- CMD...]
 #   SPIKE_IMAGE           proxy/client image (default: python:3.12-alpine, digest-pinned)
 #   SPIKE_TTL             seconds before the proxy exits on its own (default 900)
-#   SPIKE_DISCOVER_ARGS   extra `podman run` args for --discover, e.g. credential
-#                         mounts. Word-split and passed verbatim: anything in it
-#                         (--privileged, -v /:/host) applies to that container.
+#   SPIKE_DISCOVER_COPY   space-separated HOST:CONTAINER paths for --discover to
+#                         copy (following symlinks) into a temp dir and mount
+#                         writable, so the agent gets its config/credentials
+#                         without touching the originals; deleted afterwards.
+#                         e.g. "$HOME/.claude:/root/.claude $HOME/.claude.json:/root/.claude.json"
+#   SPIKE_DISCOVER_ARGS   extra `podman run` args for --discover. Word-split and
+#                         passed verbatim: anything in it (--privileged,
+#                         -v /:/host) applies to that container.
 set -uo pipefail
 
 IMAGE=${SPIKE_IMAGE:-docker.io/library/python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89}
@@ -232,12 +237,27 @@ if [ "${1:-}" = "--discover" ]; then
   }
   target=$2
   shift 3
+  copies=$(mktemp -d)
+  trap 'sweep; rm -rf "$copies"' EXIT
+  copy_args=()
+  for pair in ${SPIKE_DISCOVER_COPY:-}; do
+    src=${pair%%:*}
+    dest=${pair#*:}
+    [ -e "$src" ] || {
+      echo "SPIKE_DISCOVER_COPY: $src does not exist"
+      exit 2
+    }
+    copy="$copies/$(printf '%s' "$dest" | tr '/' '_')"
+    cp -RL "$src" "$copy" || exit 2
+    copy_args+=(-v "$copy:$dest:z")
+    result INFO "copied $src -> $dest (temporary, writable)"
+  done
   pick_proxy_dns
   start_proxy '*'
   proxy="http://$PROXY_IP:3128"
   echo "== running $target $* behind a log-all proxy"
   # shellcheck disable=SC2086
-  podman run --rm -it --label "$LABEL" --network "$NET" ${SPIKE_DISCOVER_ARGS:-} \
+  podman run --rm -it --label "$LABEL" --network "$NET" "${copy_args[@]}" ${SPIKE_DISCOVER_ARGS:-} \
     -e HTTPS_PROXY="$proxy" -e HTTP_PROXY="$proxy" -e https_proxy="$proxy" -e http_proxy="$proxy" \
     --entrypoint "$1" "$target" "${@:2}"
   echo "== hosts contacted (verdict target)"
