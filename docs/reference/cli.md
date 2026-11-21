@@ -19,8 +19,6 @@ The reference for the `ap` command: commands, options, and supported agents.
 | `context [profile]` | Print the generated agent instructions (the AGENTS.md a profile mounts for the agent, with its custom prompt, mounts, forwarded env vars, and network posture) |
 | `sessions <agent>` | List sessions and their container status |
 | `sessions <agent> --rm <session>` | Remove a session: its container and session state dir (git history stays in the repo's `.git`) |
-| `worktree <agent> keep <session>` | Mark a session's worktree to be kept (auto-tidy leaves it alone) |
-| `worktree <agent> integrate <session>` | Merge a session's branch into the main worktree and remove the worktree |
 
 ## `run` options
 

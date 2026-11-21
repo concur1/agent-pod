@@ -26,7 +26,6 @@
 
 ## Docs & maintenance
 
-- [ ] `docs/reference/cli.md` still lists the removed `ap worktree keep|integrate` commands — drop them
 - [ ] further simplify the code, needs manual review
 
 ## Tests
