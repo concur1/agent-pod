@@ -46,7 +46,9 @@ To allow, add to .agent-pod.yaml:  network: {allow: [pypi.org, files.pythonhoste
 
 While it runs, a blocked request fails with
 `403 Blocked by agent-pod: add <host> to network.allow in .agent-pod.yaml`,
-and the agent can read every refusal in `/run/agent-pod/egress/denied.log`. Its
+and the agent can read every refusal in `/run/agent-pod/egress/denied.log`.
+Some clients show only the status — curl prints `CONNECT tunnel failed,
+response 403` unless run with `-v` — so the log is the reliable place to look. Its
 instructions tell it to check there and either propose the config change (as a
 commit) or ask you.
 

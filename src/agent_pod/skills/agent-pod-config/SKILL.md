@@ -139,7 +139,8 @@ registries, not GitHub.
 
 **Recognising a block:** the request fails with
 `403 Blocked by agent-pod: add <host> to network.allow in .agent-pod.yaml`
-(often wrapped, e.g. `Tunnel connection failed: 403 ...` or `ProxyError`).
+(often wrapped, e.g. `Tunnel connection failed: 403 ...` or `ProxyError`;
+curl shows only `CONNECT tunnel failed, response 403` unless run with `-v`).
 Every refusal is also listed in `/run/agent-pod/egress/denied.log` as
 `KIND COUNT HOST` — check it whenever a network call fails or hangs:
 
