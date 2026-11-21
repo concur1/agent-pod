@@ -42,6 +42,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `devices` | `list[str] \| null` | `null` | See AgentConfig.devices |
 | `passthrough_envs` | `list[PassthroughEnv] \| null` | `null` | See AgentConfig.passthrough_envs |
 | `prompt` | `str \| null` | `null` | See AgentConfig.prompt — optional custom prompt injected into the generated agent instructions. |
+| `network` | `NetworkOverrides \| null` | `null` | Sandbox egress (see NetworkConfig). `mode` and `allow` override separately, so a profile can switch `mode` and keep the top-level `allow`. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
 
@@ -82,6 +83,15 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 | `extra_packages` | `list[str] \| null` | `null` | See FlakeConfig.extra_packages |
 | `allow_unfree` | `bool \| null` | `null` | See FlakeConfig.allow_unfree |
 | `permitted_insecure` | `list[str] \| null` | `null` | See FlakeConfig.permitted_insecure |
+
+### `network` entries
+
+`network` sets the sandbox's egress posture and allowlist.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `mode` | `allowlist \| full \| none \| null` | `null` | `allowlist` (default): the agent has no route out and no DNS; HTTP(S) goes through an egress proxy that only connects to the agent's `required_hosts` plus `allow`, and only to public addresses. `full`: unrestricted outbound network. `none`: no network at all. |
+| `allow` | `list[str] \| null` | `null` | Hosts the agent may reach in `allowlist` mode, on top of its `required_hosts`: exact hostnames or `*.domain` for any subdomain. Empty by default; a blocked request names the host to add here. Replaces (does not extend) the list from a lower layer, so a profile that sets it must repeat the top-level hosts it needs. |
 <!-- generated:config-keys:end -->
 
 

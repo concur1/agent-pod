@@ -53,6 +53,12 @@ profiles:
         permissions: rw
         description: insights reports (host passthrough; /insights writes here so the HTML lands on the host)
 ephemeral: true
+# Egress allowlist (default mode): LLM providers used by the pi profiles. A
+# profile setting its own `network.allow` would replace this list.
+network:
+  allow:
+    - api.deepseek.com  # DeepSeek
+    - api.scaleway.ai   # Scaleway Generative APIs
 extra_packages:
 - uv
 - ty

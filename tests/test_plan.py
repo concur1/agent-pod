@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from agent_pod.config import get_effective_agent_config
+from agent_pod.container.egress import PROXY_ENV_NAMES
 from agent_pod.container.runner import Mount
 from agent_pod.plan import EnvVar, Plan, build_plan, render_plan
-from agent_pod.types import FileMount, PassthroughEnv, ProfileConfig
+from agent_pod.types import FileMount, NetworkOverrides, PassthroughEnv, ProfileConfig
 
 
 def _envs(*names: str) -> list[PassthroughEnv]:
@@ -107,8 +108,16 @@ class TestBuildPlan:
         assert _tagged("EXAMPLE_TOKEN") is True
         assert _tagged("EXAMPLE_PROJECT_ID") is False
 
-    def test_no_internal_envs_by_default(self, isolated):
+    def test_default_internal_envs_are_the_proxy_vars(self, isolated):
+        """Allowlist is the default network mode: agent-pod sets the proxy vars."""
         plan = build_plan(agent="pi", env={})
+        assert [e.name for e in plan.envs] == list(PROXY_ENV_NAMES)
+        assert all(e.internal for e in plan.envs)
+
+    def test_full_network_sets_no_proxy_vars(self, isolated):
+        plan = build_plan(
+            agent="pi", env={}, user_cfg=ProfileConfig(network=NetworkOverrides(mode="full"))
+        )
         assert plan.envs == []
 
     def test_ephemeral_mounts_git_and_internal_envs(self, isolated, monkeypatch):
@@ -155,7 +164,9 @@ class TestBuildPlan:
         assert "ephemeral-git-workflow" in content
         assert "rest of this file" in content
         internal = {e.name: e for e in plan.envs if e.internal}
-        assert set(internal) == {"AP_BRANCH", "AP_NAMESPACE", "AP_BASE", "AP_WORKTREE"}
+        assert set(internal) == {"AP_BRANCH", "AP_NAMESPACE", "AP_BASE", "AP_WORKTREE"} | set(
+            PROXY_ENV_NAMES
+        )
         # Values never appear in the plan; the entrypoint gets them via podman -e.
         rendered = render_plan(plan, color=False)
         env_section = rendered.split("ENVIRONMENT VARIABLES")[1].split("GIT EXPORT")[0]
@@ -167,7 +178,7 @@ class TestBuildPlan:
         by_kind = {m.kind: m for m in plan.mounts}
         assert by_kind["repo"].host_path == isolated / "repo"
         assert by_kind["repo"].container_path == "/sandbox"
-        assert not any(e.internal for e in plan.envs)
+        assert not any(e.name.startswith("AP_") for e in plan.envs)
         # Fallback to the direct mount means no git flow is dictated either.
         assert not any(
             m.container_path.endswith("skills/ephemeral-git-workflow/SKILL.md") for m in plan.mounts
@@ -190,7 +201,7 @@ class TestBuildPlan:
         # Bundled agent configs forward nothing by default, so the env section
         # is empty (no internal vars, no secrets).
         plan = build_plan(agent="opencode", env={"OPENAI_API_KEY": "v"})
-        assert plan.envs == []
+        assert [e for e in plan.envs if not e.internal] == []
         out = render_plan(plan, color=False)
         env_sec = out.split("ENVIRONMENT VARIABLES")[1].split("NETWORK & CAPABILITIES")[0]
         assert "[secret]" not in env_sec
@@ -320,7 +331,11 @@ class TestRenderPlan:
         assert "Sandbox access" in content
         assert "/sandbox — read/write — Your repository" in content
         assert "auth.json — read/write [secret]" in content
-        assert "Full outbound (default bridge) network, host network disabled" in content
+        assert "### Network" in content
+        assert "Allowlist: no direct route out" in content
+        assert "/run/agent-pod/egress/denied.log" in content
+        assert "/run/agent-pod/egress — read-only — egress proxy refusals" in content
+        assert "Host network: disabled." in content
         assert "OPENAI_API_KEY [secret] — token for OPENAI_API_KEY" in content
         # A declared env absent from the launching shell is shown as not forwarded.
         missing = "EXAMPLE_PROJECT_ID — token for EXAMPLE_PROJECT_ID (not set — not forwarded)"
@@ -445,10 +460,26 @@ class TestRenderPlan:
         # Every read/write row precedes every read-only row.
         assert max(rw) < min(ro)
 
+    def test_network_section_shows_allowlist_by_default(self, isolated):
+        plan = build_plan(agent="claude", env={})
+        out = render_plan(plan, color=False)
+        section = out.split("NETWORK & CAPABILITIES")[1]
+        assert "Allowlist" in section
+        assert "api.anthropic.com (required by the agent)" in section
+        assert "mcp-proxy.anthropic.com (required by the agent)" in section
+
+    def test_network_section_lists_configured_hosts(self, isolated):
+        cfg = ProfileConfig(network=NetworkOverrides(allow=["api.deepseek.com"]))
+        out = render_plan(build_plan(agent="pi", env={}, user_cfg=cfg), color=False)
+        assert "  - api.deepseek.com\n" in out
+        assert "(none)" not in out
+
     def test_network_section_truthful_no_restriction(self, isolated):
-        plan = build_plan(agent="opencode", env={})
+        cfg = ProfileConfig(network=NetworkOverrides(mode="full"))
+        plan = build_plan(agent="opencode", env={}, user_cfg=cfg)
         out = render_plan(plan, color=False)
         assert "NETWORK & CAPABILITIES" in out
         assert "no restriction" in out
+        assert not any(m.kind == "egress" for m in plan.mounts)
         assert "Host Network" in out and "Disabled" in out
         assert "no hardening" in out
