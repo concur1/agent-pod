@@ -4,7 +4,7 @@
 # interactively (and `ap run` auto-starts it on first use); extend the file
 # it creates with the options below as needed.
 #
-# Copy this to ~/.config/container-agents/.agent-pod.yaml (global) or
+# Copy this to ~/.agent-pod.yaml (global) or
 # ./.agent-pod.yaml (per-project) and edit. Every key is optional; unset values
 # fall back to the bundled agent config / CLI defaults. Precedence:
 #
@@ -12,7 +12,8 @@
 #
 # Merge semantics: dicts (flake, tmpfs_mounts) merge key-by-key; lists
 # and scalars are replaced — EXCEPT `files`, which is APPENDED to the bundled
-# agent's list so your entries are added without dropping the agent's own.
+# agent's list so your entries are added without dropping the agent's own, and
+# `extra_packages`, which ADDS UP across global, project and profile layers.
 
 # Default agent for `ap run`/`build`/`sessions` when none is given on the CLI.
 # agent: opencode

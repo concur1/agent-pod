@@ -355,9 +355,7 @@ class TestRunUsesUserConfig:
     def user_config(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        global_dir = tmp_path / ".config" / "container-agents"
-        global_dir.mkdir(parents=True)
-        (global_dir / ".agent-pod.yaml").write_text(
+        (tmp_path / ".agent-pod.yaml").write_text(
             "agent: opencode\nsession: dev\ncontext_files:\n  - docs/notes.md\n"
             "extra_args: [--verbose]\n"
         )
@@ -411,9 +409,7 @@ class TestRunUsesUserConfig:
     def test_unknown_config_agent_exits_with_friendly_error(self, tmp_path, monkeypatch, capsys):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        global_dir = tmp_path / ".config" / "container-agents"
-        global_dir.mkdir(parents=True)
-        (global_dir / ".agent-pod.yaml").write_text("agent: nonexistent-agent\n")
+        (tmp_path / ".agent-pod.yaml").write_text("agent: nonexistent-agent\n")
 
         with (
             patch.object(sys, "argv", ["ap", "run"]),
@@ -586,8 +582,10 @@ def _feed_input(monkeypatch, *answers):
 class TestInitSubcommand:
     @pytest.fixture
     def isolated(self, tmp_path, monkeypatch):
+        """The working dir is tmp_path; home (the global config) is `home/` below it."""
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (tmp_path / "home").mkdir()
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
         return tmp_path
 
     def test_init_writes_project_config(self, isolated, monkeypatch, capsys):
@@ -607,7 +605,7 @@ class TestInitSubcommand:
         _feed_input(monkeypatch, "", "pi", "", "")
         with patch.object(sys, "argv", ["ap", "init", "--target", "global"]):
             main()
-        cfg = isolated / ".config" / "container-agents" / ".agent-pod.yaml"
+        cfg = isolated / "home" / ".agent-pod.yaml"
         assert cfg.exists()
         assert yaml.safe_load(cfg.read_text()) == {
             "agent": "pi",

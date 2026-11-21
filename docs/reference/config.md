@@ -6,7 +6,7 @@ title: Config files
 
 Read from (in order of precedence):
 
-- Global: `~/.config/container-agents/.agent-pod.yaml`
+- Global: `~/.agent-pod.yaml`
 - Project: `.agent-pod.yaml` in the current working directory
 
 Both files are validated with Pydantic using the same strategy as the bundled
@@ -32,7 +32,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `session` | `str \| null` | `null` | Default --session value. |
 | `ephemeral` | `bool` | `true` | Ephemeral git sessions: in a git repo, mount the .git read-only and let the container commit to its own session repo; its `agent/<profile>/<session>/*` branches are copied into your repo as they change — only committed work reaches the host. Default true; `ephemeral: false` (`ap run --no-ephemeral`) mounts the working tree directly at /sandbox. |
 | `flake` | `FlakeOverrides \| null` | `null` | Override of the agent's `flake` config (see AgentConfig.flake). |
-| `extra_packages` | `list[str] \| null` | `null` | Nix packages to add to the agent's flake image (shorthand for `flake.extra_packages`, so it applies to whichever agent is run). A single string is accepted as a one-item list. |
+| `extra_packages` | `list[str] \| null` | `null` | Nix packages to add to the agent's flake image (shorthand for `flake.extra_packages`, so it applies to whichever agent is run). Adds up across layers: global, project and profile lists are combined, never replaced. A single string is accepted as a one-item list. |
 | `allow_unfree` | `bool \| null` | `null` | Shorthand for `flake.allow_unfree`: allow unfree nixpkgs packages in the agent image. |
 | `permitted_insecure` | `list[str] \| null` | `null` | Shorthand for `flake.permitted_insecure`: exact nixpkgs package versions allowed despite being marked insecure. |
 | `image_tag` | `str \| null` | `null` | See AgentConfig.image_tag |
@@ -105,10 +105,13 @@ Merge semantics:
 
 - **dicts merge key-by-key** (e.g. `flake`, `tmpfs_mounts`);
 - **lists and scalars are replaced** — a higher layer fully replaces a lower
-  layer's list rather than appending;
+  layer's list rather than appending — with two exceptions:
 - **`files` is appended** to the bundled agent's list, so your file entries
   are added without dropping the agent's own (built-in instruction/skill
-  mounts keep their position before your entries).
+  mounts keep their position before your entries);
+- **`extra_packages` adds up** across every layer — global, project and
+  profile lists (and `flake.extra_packages`) are combined, duplicates dropped.
+  A higher layer can add packages but not remove a lower layer's.
 
 Only the fields you set need to appear; the rest fall back to the bundled
 agent config / CLI defaults.

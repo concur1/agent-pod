@@ -13,7 +13,7 @@ Two files are read, and merged (project wins per key):
 
 | Scope | Path |
 |---|---|
-| Global | `~/.config/container-agents/.agent-pod.yaml` |
+| Global | `~/.agent-pod.yaml` |
 | Project | `./.agent-pod.yaml` in the working directory |
 
 Full precedence:
@@ -24,7 +24,9 @@ bundled agent config  <  global  <  project  <  CLI flags
 
 Merge semantics: **dicts** (e.g. `flake`, `tmpfs_mounts`) merge key-by-key;
 **lists and scalars are replaced** by a higher layer — except `files`, which
-**appends** to the bundled agent's entries. Only set the keys you care about.
+**appends** to the bundled agent's entries, and `extra_packages`, which **adds
+up** across global, project and profile layers. Only set the keys you care
+about.
 
 ## Validating an edit
 
@@ -192,9 +194,10 @@ quietly.
 - **Don't invent keys.** Only the documented keys have an effect, and unknown
   keys are silently ignored (no warning) — so a typo looks like it worked. Check
   `agent-pod.example.yaml` at the agent-pod repo root when unsure of a shape.
-- **`files` appends, everything else replaces.** To drop a bundled mount, you
-  can't remove it with a config entry — override its container path with your
-  own entry instead.
+- **`files` and `extra_packages` append, everything else replaces.** To drop a
+  bundled mount, you can't remove it with a config entry — override its
+  container path with your own entry instead. A package from a lower layer
+  can't be removed either; add packages only where they're needed.
 - **`extra_packages` are raw nixpkgs attribute names** (e.g. `nodejs_22`), not
   distro package names. Unfree/insecure packages need `allow_unfree: true` /
   `permitted_insecure: ["<pkg>-<version>"]`.

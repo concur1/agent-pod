@@ -5,16 +5,18 @@ from pathlib import Path
 import pytest
 import yaml
 
-from agent_pod.config import get_effective_agent_config, get_user_config
+from agent_pod.config import get_effective_agent_config, get_user_config, loader
 from agent_pod.config.loader import CONFIG_NAME
 from agent_pod.types import PassthroughEnv
 
 
 @pytest.fixture
 def isolated_paths(tmp_path, monkeypatch):
-    """Point global + project config discovery at tmp_path."""
+    """Home is tmp_path (global config); the working dir is its `project/` subdir."""
+    project = tmp_path / "project"
+    project.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(Path, "cwd", lambda: tmp_path)
+    monkeypatch.setattr(Path, "cwd", lambda: project)
     return tmp_path
 
 
@@ -35,7 +37,7 @@ class TestGetUserConfig:
     def test_global_config_loads_run_options(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     "agent": "opencode",
@@ -55,7 +57,7 @@ class TestGetUserConfig:
     def test_extra_packages_accepts_list_and_string(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"extra_packages": ["uv", "jq"]}),
         )
         assert get_user_config().extra_packages == ["uv", "jq"]
@@ -63,10 +65,10 @@ class TestGetUserConfig:
     def test_project_config_wins_over_global(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"agent": "opencode", "session": "dev"}),
         )
-        _write(isolated_paths, CONFIG_NAME, yaml.safe_dump({"session": "stage"}))
+        _write(isolated_paths, f"project/{CONFIG_NAME}", yaml.safe_dump({"session": "stage"}))
         cfg = get_user_config()
         # Project overrides session but leaves unset global options intact.
         assert cfg.session == "stage"
@@ -75,10 +77,10 @@ class TestGetUserConfig:
     def test_overrides_merge_across_layers(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"extra_packages": ["uv"], "image_tag": "a:1"}),
         )
-        _write(isolated_paths, CONFIG_NAME, yaml.safe_dump({"image_tag": "b:2"}))
+        _write(isolated_paths, f"project/{CONFIG_NAME}", yaml.safe_dump({"image_tag": "b:2"}))
         cfg = get_user_config()
         assert cfg.extra_packages == ["uv"]
         assert cfg.image_tag == "b:2"
@@ -86,7 +88,7 @@ class TestGetUserConfig:
     def test_list_entries_replace_not_append(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"passthrough_envs": [{"name": "A", "description": "var A"}]}),
         )
         _write(
@@ -99,7 +101,7 @@ class TestGetUserConfig:
     def test_unknown_default_agent_warns(self, isolated_paths, capsys):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"agent": "nope"}),
         )
         get_user_config()
@@ -108,7 +110,7 @@ class TestGetUserConfig:
     def test_invalid_config_raises_value_error(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"session": 123}),
         )
         with pytest.raises(ValueError, match="Invalid user config"):
@@ -125,7 +127,7 @@ class TestGetEffectiveAgentConfig:
     def test_extra_packages_map_to_flake(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"extra_packages": ["uv", "jq"]}),
         )
         config = get_effective_agent_config("opencode")
@@ -136,7 +138,7 @@ class TestGetEffectiveAgentConfig:
     def test_flat_overrides_and_bundled_fields_kept(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {"image_tag": "localhost/custom:latest", "container_name": "my-instance"}
             ),
@@ -149,7 +151,7 @@ class TestGetEffectiveAgentConfig:
     def test_overrides_apply_to_any_agent(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"agent": "opencode", "extra_packages": ["uv"]}),
         )
         # The config targets opencode, but overrides still apply to pi.
@@ -159,7 +161,7 @@ class TestGetEffectiveAgentConfig:
     def test_extra_packages_wins_over_nested_flake(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"extra_packages": ["uv"], "flake": {"dir": "config/agents/pi"}}),
         )
         config = get_effective_agent_config("opencode")
@@ -169,7 +171,7 @@ class TestGetEffectiveAgentConfig:
     def test_unfree_shorthands_map_to_flake(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"allow_unfree": True, "permitted_insecure": ["openssl-1.1.1w"]}),
         )
         config = get_effective_agent_config("opencode")
@@ -179,7 +181,7 @@ class TestGetEffectiveAgentConfig:
     def test_unfree_shorthands_wins_over_nested_flake(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     "allow_unfree": True,
@@ -200,7 +202,7 @@ class TestGetEffectiveAgentConfig:
     def test_lists_replace_bundled_values(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     "passthrough_envs": [
@@ -218,7 +220,7 @@ class TestGetEffectiveAgentConfig:
     def test_user_files_append_to_bundled(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     "files": [
@@ -245,7 +247,7 @@ class TestGetEffectiveAgentConfig:
     def test_user_files_append_applies_to_any_agent(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {"files": [{"name": "tools", "permissions": "rw", "description": "tools dir"}]}
             ),
@@ -260,7 +262,7 @@ class TestGetEffectiveAgentConfig:
     def test_bad_type_fails_validation(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"extra_packages": [1]}),
         )
         # Bad types fail Pydantic validation (the same strategy as agent files),
@@ -271,7 +273,7 @@ class TestGetEffectiveAgentConfig:
     def test_passthrough_env_requires_description(self, isolated_paths):
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump({"passthrough_envs": [{"name": "MY_API_KEY"}]}),
         )
         # Every passthrough env must carry a description (it feeds the generated
@@ -288,7 +290,7 @@ class TestProfileEffectiveConfig:
         profile winning per key)."""
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     # Self-referential overlay; only `env-prod` is resolved here.
@@ -324,7 +326,7 @@ class TestProfileEffectiveConfig:
         profile overrides that key (files append after the baseline)."""
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     "passthrough_envs": [{"name": "BASE_TOKEN", "description": "base token"}],
@@ -364,7 +366,7 @@ class TestProfileEffectiveConfig:
         from the top-level baseline (agent config still fully resolves)."""
         _write(
             isolated_paths,
-            f".config/container-agents/{CONFIG_NAME}",
+            CONFIG_NAME,
             yaml.safe_dump(
                 {
                     "image_tag": "v1",
@@ -381,3 +383,66 @@ class TestProfileEffectiveConfig:
         config = get_effective_agent_config("opencode", eff)
         assert config.image_tag == "v1"
         assert config.flake.allow_unfree is True
+
+
+class TestGlobalConfigLocation:
+    def test_old_location_is_read_with_a_move_hint(self, isolated_paths, capsys):
+        _write(isolated_paths, f".config/container-agents/{CONFIG_NAME}", "agent: opencode\n")
+        loader._warned_legacy.clear()
+
+        assert get_user_config().agent == "opencode"
+        err = capsys.readouterr().err
+        assert "mv " in err and str(isolated_paths / CONFIG_NAME) in err
+
+    def test_new_location_wins_over_the_old_one(self, isolated_paths, capsys):
+        _write(isolated_paths, f".config/container-agents/{CONFIG_NAME}", "agent: opencode\n")
+        _write(isolated_paths, CONFIG_NAME, "agent: claude\n")
+        loader._warned_legacy.clear()
+
+        assert get_user_config().agent == "claude"
+        assert "ignoring old global config" in capsys.readouterr().err
+
+    def test_running_from_home_reads_the_file_once(self, isolated_paths, monkeypatch):
+        """In the home dir the project and global configs are the same file."""
+        monkeypatch.setattr(Path, "cwd", lambda: isolated_paths)
+        _write(isolated_paths, CONFIG_NAME, "agent: claude\n")
+
+        assert loader.user_config_paths() == [isolated_paths / CONFIG_NAME]
+        assert get_user_config().agent == "claude"
+
+
+class TestExtraPackagesAddUp:
+    """`extra_packages` combines across every layer instead of being replaced."""
+
+    def _packages(self, profile: str = "default") -> list[str]:
+        cfg = get_user_config().effective(profile)
+        return get_effective_agent_config(cfg.agent or "pi", cfg).flake.extra_packages
+
+    def test_global_project_and_profile_lists_combine(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, "extra_packages: [curl]\n")
+        _write(
+            isolated_paths,
+            f"project/{CONFIG_NAME}",
+            "extra_packages: [uv, curl]\nprofiles:\n  audio:\n    extra_packages: [sox]\n",
+        )
+        assert self._packages() == ["curl", "uv"]
+        assert self._packages("audio") == ["curl", "uv", "sox"]
+
+    def test_same_profile_in_both_files_combines(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, "profiles:\n  p:\n    extra_packages: [jq]\n")
+        project = "profiles:\n  p:\n    extra_packages: [uv]\n"
+        _write(isolated_paths, f"project/{CONFIG_NAME}", project)
+        assert self._packages("p") == ["jq", "uv"]
+
+    def test_shorthand_and_flake_field_combine(self, isolated_paths):
+        _write(
+            isolated_paths,
+            CONFIG_NAME,
+            "extra_packages: [uv]\nflake:\n  extra_packages: [jq]\n",
+        )
+        assert sorted(self._packages()) == ["jq", "uv"]
+
+    def test_other_lists_still_replace(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, "extra_args: [--a]\n")
+        _write(isolated_paths, f"project/{CONFIG_NAME}", "extra_args: [--b]\n")
+        assert get_user_config().extra_args == ["--b"]

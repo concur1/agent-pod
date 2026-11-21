@@ -36,8 +36,10 @@ class _PipeStdin:
 
 @pytest.fixture
 def isolated_paths(tmp_path, monkeypatch):
-    """Point home + cwd at tmp_path so global/project discovery is isolated."""
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    """The working dir is tmp_path (project config); home is its `home/` subdir."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(Path, "cwd", lambda: tmp_path)
     return tmp_path
 
@@ -236,9 +238,7 @@ class TestUserConfigPaths:
         assert user_config_paths() == []
         (isolated_paths / ".agent-pod.yaml").write_text("agent: pi\n")
         assert user_config_paths() == [get_project_config_path()]
-        global_cfg = isolated_paths / ".config" / "container-agents" / ".agent-pod.yaml"
-        global_cfg.parent.mkdir(parents=True)
-        global_cfg.write_text("agent: pi\n")
+        get_global_config_path().write_text("agent: pi\n")
         assert user_config_paths() == [get_global_config_path(), get_project_config_path()]
 
 
@@ -247,7 +247,7 @@ class TestEnsureUserConfig:
         (isolated_paths / ".agent-pod.yaml").write_text("agent: claude\n")
         assert ensure_user_config() is None
         # No config file created at the global level.
-        assert not (isolated_paths / ".config" / "container-agents" / ".agent-pod.yaml").exists()
+        assert not get_global_config_path().exists()
 
     def test_warns_and_skips_when_non_interactive(self, isolated_paths, capsys, monkeypatch):
         _force_pipe(monkeypatch)
