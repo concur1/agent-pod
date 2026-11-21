@@ -1,5 +1,6 @@
 """Tests for container runner module."""
 
+import json
 import os
 import signal
 import subprocess
@@ -12,13 +13,21 @@ from agent_pod.container.cleanup import cleanup_stale_container, container_runni
 from agent_pod.container.egress import Egress
 from agent_pod.container.runner import (
     _run_podman,
+    _run_task,
     build_mounts,
     ensure_host_paths,
     prune_matching_branch,
     run_agent,
     tidy_noop_branches,
 )
-from agent_pod.types import FileMount, NetworkOverrides, PassthroughEnv, ProfileConfig
+from agent_pod.types import (
+    FileMount,
+    HeadlessConfig,
+    NetworkOverrides,
+    PassthroughEnv,
+    ProfileConfig,
+    ResourcesConfig,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -1463,3 +1472,134 @@ class TestRunAgentEgress:
         err = capsys.readouterr().err
         assert "Blocked egress this session: pypi.org (3x)" in err
         assert "network: {allow: [pypi.org]}" in err
+
+
+class TestRunAgentTask:
+    """`run_agent(task=...)`: unattended, no TTY, a run folder with result.json."""
+
+    def _run(self, monkeypatch, tmp_path, fake_task, *, agent="claude", user_cfg=None, **kw):
+        _patch_prereqs(monkeypatch, tmp_path)
+        captured = {}
+
+        def fake_run_task(command, instance_name, log_path, timeout_s):
+            captured.update(command=command, log=log_path, timeout=timeout_s)
+            return fake_task(log_path)
+
+        monkeypatch.setattr("agent_pod.container.runner._run_task", fake_run_task)
+        monkeypatch.chdir(tmp_path)
+        cfg = user_cfg or ProfileConfig(ephemeral=False, network=NetworkOverrides(mode="full"))
+        with pytest.raises(SystemExit) as excinfo:
+            run_agent(agent, ["--model", "x"], session="dev", user_cfg=cfg, **kw)
+        run_dir = captured["log"].parent if "log" in captured else None
+        return excinfo.value.code, captured, run_dir
+
+    def test_unattended_command_and_result(self, tmp_path, monkeypatch, capsys):
+        def ok(log):
+            log.write_text('{"type": "result", "total_cost_usd": 0.5, "num_turns": 3}\n')
+            return 0, False
+
+        code, captured, run_dir = self._run(
+            monkeypatch, tmp_path, ok, task="Fix the flaky test", timeout="45m"
+        )
+
+        assert code == 0
+        cmd = captured["command"]
+        assert "-it" not in cmd
+        tail = cmd[cmd.index("localhost/claude-sandbox:latest") + 1 :]
+        assert tail[:2] == ["-p", "Fix the flaky test"]
+        assert "--dangerously-skip-permissions" in tail
+        assert tail[-2:] == ["--model", "x"]  # profile/CLI extra args follow
+        assert "IS_SANDBOX=1" in {cmd[i + 1] for i, a in enumerate(cmd) if a == "-e"}
+        assert f"{run_dir / 'task.md'}:/run/agent-pod/task.md:ro,z" in cmd
+        assert captured["timeout"] == 45 * 60
+        assert (run_dir / "task.md").read_text() == "Fix the flaky test"
+
+        result = json.loads((run_dir / "result.json").read_text())
+        assert result["status"] == "ok" and result["exit_code"] == 0
+        assert (result["agent"], result["session"]) == ("claude", "dev")
+        assert result["usage"]["cost_usd"] == 0.5
+        err = capsys.readouterr()
+        assert "Result: " in err.err and "ap logs dev -f" in err.err
+        assert "FILESYSTEM ACCESS" not in err.out  # the launch screen goes to stderr
+
+    def test_timeout_exits_124(self, tmp_path, monkeypatch):
+        code, _, run_dir = self._run(
+            monkeypatch, tmp_path, lambda log: (124, True), task="t"
+        )
+        assert code == 124
+        assert json.loads((run_dir / "result.json").read_text())["status"] == "timeout"
+
+    def test_interrupted_run_still_records_a_result(self, tmp_path, monkeypatch):
+        def hangup(log):
+            raise SystemExit(129)
+
+        code, _, run_dir = self._run(monkeypatch, tmp_path, hangup, task="t")
+        assert code == 129
+        result = json.loads((run_dir / "result.json").read_text())
+        assert result["status"] == "interrupted" and result["exit_code"] is None
+
+    def test_default_timeout_from_config(self, tmp_path, monkeypatch):
+        cfg = ProfileConfig(
+            ephemeral=False, network=NetworkOverrides(mode="full"), task_timeout="2h"
+        )
+        _, captured, _ = self._run(
+            monkeypatch, tmp_path, lambda log: (0, False), task="t", user_cfg=cfg
+        )
+        assert captured["timeout"] == 7200
+
+    def test_agent_without_headless_mode_is_refused(self, tmp_path, monkeypatch, capsys):
+        _patch_prereqs(monkeypatch, tmp_path)
+        bare = _config_with("pi", headless=HeadlessConfig())
+        monkeypatch.setattr(
+            "agent_pod.container.runner.get_effective_agent_config", lambda name, cfg=None: bare
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            run_agent("pi", [], task="t")
+        assert excinfo.value.code == 2
+        assert "no headless mode" in capsys.readouterr().err
+
+    def test_resource_limits_reach_podman(self, tmp_path, monkeypatch):
+        cfg = ProfileConfig(
+            ephemeral=False,
+            network=NetworkOverrides(mode="full"),
+            resources=ResourcesConfig(cpus=1.5, memory="4g", pids=512),
+        )
+        _, captured, _ = self._run(
+            monkeypatch, tmp_path, lambda log: (0, False), task="t", user_cfg=cfg
+        )
+        cmd = captured["command"]
+        assert cmd[cmd.index("--cpus") + 1] == "1.5"
+        assert cmd[cmd.index("--memory") + 1] == "4g"
+        assert cmd[cmd.index("--pids-limit") + 1] == "512"
+
+
+class TestRunTask:
+    """The real `_run_task`, with a stand-in for `podman run`."""
+
+    def test_output_goes_to_the_log(self, tmp_path):
+        log = tmp_path / "output.log"
+        code, timed_out = _run_task(
+            ["sh", "-c", "echo out; echo err >&2; exit 3"], "inst", log, 0
+        )
+        assert (code, timed_out) == (3, False)
+        assert sorted(log.read_text().split()) == ["err", "out"]
+
+    def test_no_stdin(self, tmp_path):
+        log = tmp_path / "output.log"
+        _run_task(["sh", "-c", "cat; echo done"], "inst", log, 0)
+        assert log.read_text() == "done\n"
+
+    def test_timeout_stops_the_container(self, tmp_path, monkeypatch):
+        stopped = []
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kw):
+            if cmd[:2] == ["podman", "stop"]:
+                stopped.append(cmd)
+                return MagicMock(returncode=0)
+            return real_run(cmd, **kw)
+
+        monkeypatch.setattr("agent_pod.container.runner.subprocess.run", fake_run)
+        code, timed_out = _run_task(["sleep", "1.5"], "inst", tmp_path / "log", 1)
+        assert (code, timed_out) == (124, True)
+        assert stopped == [["podman", "stop", "-t", "10", "--ignore", "inst"]]

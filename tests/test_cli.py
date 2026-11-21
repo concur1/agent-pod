@@ -855,3 +855,96 @@ class TestRunProfiles:
             main()
         assert excinfo.value.code == 2
         assert "unknown profile" in capsys.readouterr().err
+
+
+class TestRunTask:
+    """`ap run --task/--task-file/--timeout` validation and passthrough."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (tmp_path / ".agent-pod.yaml").write_text("agent: pi\n")
+        return tmp_path
+
+    def _main(self, *argv):
+        with patch.object(sys, "argv", ["ap", *argv]), patch("agent_pod.cli.run_agent") as run:
+            main()
+        return run.call_args.kwargs
+
+    def test_task_and_timeout_reach_the_runner(self, project):
+        kwargs = self._main("run", "--task", "Fix it", "--timeout", "45m")
+        assert kwargs["task"] == "Fix it" and kwargs["timeout"] == "45m"
+
+    def test_task_file_is_read(self, project):
+        (project / "t.md").write_text("Line one\nLine two\n")
+        assert self._main("run", "--task-file", "t.md")["task"] == "Line one\nLine two\n"
+
+    def test_interactive_run_has_no_task(self, project):
+        kwargs = self._main("run")
+        assert kwargs["task"] is None and kwargs["timeout"] is None
+
+    @pytest.mark.parametrize(
+        ("argv", "message"),
+        [
+            (["--task", "  "], "task is empty"),
+            (["--task-file", "missing.md"], "cannot read --task-file"),
+            (["--task", "t", "--timeout", "soon"], "--timeout"),
+            (["--timeout", "5m"], "only applies to --task"),
+        ],
+    )
+    def test_invalid_input_exits_2(self, project, capsys, argv, message):
+        with pytest.raises(SystemExit) as excinfo:
+            self._main("run", *argv)
+        assert excinfo.value.code == 2
+        assert message in capsys.readouterr().err
+
+    def test_task_and_task_file_are_exclusive(self, project):
+        with pytest.raises(SystemExit) as excinfo:
+            self._main("run", "--task", "a", "--task-file", "b")
+        assert excinfo.value.code == 2
+
+    def test_task_never_starts_the_config_wizard(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        with patch("agent_pod.config.init.ensure_user_config") as wizard:
+            self._main("run", "--agent", "pi", "--task", "t")
+        wizard.assert_not_called()
+
+
+class TestLogs:
+    def _run_dir(self, home, session="crisp-lamp", stamp="20261121T120000Z"):
+        run = home / ".config" / "container-agents" / "pi" / session / ".runs" / stamp
+        run.mkdir(parents=True)
+        (run / "task.md").write_text("t")
+        return run
+
+    def test_shows_the_latest_run(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        old = self._run_dir(tmp_path, stamp="20261121T100000Z")
+        (old / "output.log").write_text("old run\n")
+        new = self._run_dir(tmp_path, session="dev")
+        (new / "output.log").write_text('plain\n{"type": "result", "subtype": "success"}\n')
+
+        with patch.object(sys, "argv", ["ap", "logs"]):
+            main()
+
+        out = capsys.readouterr()
+        assert out.out == "plain\n[finished: success]\n"
+        assert str(new) in out.err
+
+    def test_session_selects_its_runs(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (self._run_dir(tmp_path, stamp="20261121T100000Z") / "output.log").write_text("mine\n")
+        (self._run_dir(tmp_path, session="dev") / "output.log").write_text("theirs\n")
+
+        with patch.object(sys, "argv", ["ap", "logs", "crisp-lamp"]):
+            main()
+        assert capsys.readouterr().out == "mine\n"
+
+    def test_no_runs_is_an_error(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        with patch.object(sys, "argv", ["ap", "logs", "nope"]), pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+        assert "no task runs found for session 'nope'" in capsys.readouterr().err

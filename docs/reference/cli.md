@@ -10,7 +10,8 @@ The reference for the `ap` command: commands, options, and supported agents.
 
 | Command | Description |
 |---|---|
-| `run [profile]` | Build the image and launch the agent under a profile |
+| `run [profile]` | Build the image and launch the agent under a profile; with `--task`/`--task-file`, run it unattended (see [Run an agent on a task](../guides/tasks.md)) |
+| `logs [session]` | Show a headless task's output (the latest run, or that session's); `-f` keeps streaming until it finishes, `--raw` skips rendering claude's JSON events |
 | `shell [profile]` | Same build, but replace the agent entrypoint with an interactive bash shell. When session containers are open it lists them and attaches to the picked one instead. |
 | `build <agent>` | Build the container image without running it |
 | `init` | Interactively generate a user config file from the model's options |
@@ -59,6 +60,12 @@ profiles:                 # (2)!
 - `--ephemeral / --no-ephemeral` — override the config's `ephemeral` setting
   for this run: `--no-ephemeral` mounts the working tree directly at
   `/sandbox` instead of the container working in its own branch/worktree.
+- `--task TEXT` / `--task-file PATH` — run the task unattended: no TTY, the
+  agent's output goes to the run's `output.log` (watch it with `ap logs -f`),
+  a host-written `result.json` lands in the run folder, and `ap` exits with the
+  agent's exit code (124 on timeout). `ap`'s own messages go to stderr.
+- `--timeout DURATION` — time limit for `--task` (`30s`, `45m`, `2h`; `0` for
+  none); defaults to the config's `task_timeout`, else 60m.
 - `--context-file HOST_PATH[:NAME]` — mount a file into the agent and
   reference it from the generated instructions. Repeatable. This is sugar for
   a `files:` entry with `context: true` — the generic form, which behaves

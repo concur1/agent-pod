@@ -427,7 +427,8 @@ def sidecar_command(
     *, image_tag: str, instance: str, repo: EphemeralRepo, once: bool = False
 ) -> list[str]:
     """podman args for the export sidecar: no agent, no network, only /out writable."""
-    cmd = ["podman", "run", "--rm", "--pull=never", "--network=none"]
+    # --init reaps the orphans of git's detached auto-maintenance.
+    cmd = ["podman", "run", "--rm", "--init", "--pull=never", "--network=none"]
     if not once:
         cmd += ["-d", "--stop-timeout", str(SIDECAR_STOP_TIMEOUT)]
     cmd += [

@@ -17,6 +17,7 @@ from agent_pod.container.runner import (
     SECRET_ENV_RE,
     Mount,
     resolve_run,
+    resources_summary,
 )
 from agent_pod.container.session_repo import entrypoint_env
 from agent_pod.types import FileMount, ProfileConfig
@@ -43,6 +44,7 @@ class Plan:
     envs: list[EnvVar]
     export_namespace: str | None = None
     network: list[str] = field(default_factory=list)
+    resources: str = "podman defaults — no limits"
 
 
 def _display(path: Path | None) -> str:
@@ -103,6 +105,7 @@ def build_plan(
         envs=envs,
         export_namespace=resolved.ephemeral_repo.namespace if resolved.ephemeral_repo else None,
         network=network_summary(resolved.config),
+        resources=resources_summary(resolved.config),
     )
 
 
@@ -179,11 +182,11 @@ def render_plan(plan: Plan, *, color: bool = True) -> str:
             ]
         )
 
-    lines.extend(_render_security(plan.network, width))
+    lines.extend(_render_security(plan, width))
     return "\n".join(lines)
 
 
-def _render_security(network: list[str], width: int) -> list[str]:
+def _render_security(plan: Plan, width: int) -> list[str]:
     """Truthful network + capability posture (no capability hardening is passed)."""
     caps = (
         "podman defaults (root) — no hardening"
@@ -194,7 +197,8 @@ def _render_security(network: list[str], width: int) -> list[str]:
         "",
         "NETWORK & CAPABILITIES",
         "─" * width,
-        *(f"  {line}" for line in network),
+        *(f"  {line}" for line in plan.network),
         f"  {'Host Network':<16}: {'Enabled' if SANDBOX_HOST_NETWORK else 'Disabled'}",
         f"  {'Capabilities':<16}: {caps}",
+        f"  {'Resources':<16}: {plan.resources}",
     ]

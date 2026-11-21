@@ -15,6 +15,7 @@ nav = [
     "guides/secrets.md",
     "guides/git.md",
     "guides/network.md",
+    "guides/tasks.md",
     "guides/skills.md",
     "guides/recipes.md",
   ] },
