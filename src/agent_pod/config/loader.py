@@ -169,8 +169,8 @@ def _user_agent_overrides(user_cfg: ProfileConfig) -> dict:
     if overrides:
         flake = result.setdefault("flake", {})
         nested = flake.get("extra_packages")
-        if nested is not None and "extra_packages" in overrides:
-            overrides["extra_packages"] = union(nested, overrides["extra_packages"])
+        if nested is not None and user_cfg.extra_packages is not None:
+            overrides["extra_packages"] = union(nested, user_cfg.extra_packages)
         flake.update(overrides)
     return result
 
