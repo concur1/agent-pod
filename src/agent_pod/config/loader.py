@@ -11,6 +11,7 @@ from agent_pod.types import (
     AgentConfig,
     ProfileConfig,
     UserConfig,
+    union,
 )
 from agent_pod.types import (
     deep_merge as _deep_merge,
@@ -153,7 +154,8 @@ def _user_agent_overrides(user_cfg: ProfileConfig) -> dict:
 
     Every config field maps straight through except run-level keys and the flake
     shorthands: `extra_packages`/`allow_unfree`/`permitted_insecure` land under
-    `flake` and take precedence over a directly-nested `flake` field. Accepts a
+    `flake`; the shorthand's packages are added to a directly-nested
+    `flake.extra_packages`, its other keys take precedence. Accepts a
     `ProfileConfig` (top-level defaults or an effective profile), which
     `UserConfig` also is.
     """
@@ -165,7 +167,11 @@ def _user_agent_overrides(user_cfg: ProfileConfig) -> dict:
     }
     overrides = {key: value for key, value in shorthand.items() if value is not None}
     if overrides:
-        result.setdefault("flake", {}).update(overrides)
+        flake = result.setdefault("flake", {})
+        nested = flake.get("extra_packages")
+        if nested is not None and "extra_packages" in overrides:
+            overrides["extra_packages"] = union(nested, overrides["extra_packages"])
+        flake.update(overrides)
     return result
 
 

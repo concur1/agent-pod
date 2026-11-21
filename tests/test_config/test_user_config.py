@@ -409,3 +409,40 @@ class TestGlobalConfigLocation:
 
         assert loader.user_config_paths() == [isolated_paths / CONFIG_NAME]
         assert get_user_config().agent == "claude"
+
+
+class TestExtraPackagesAddUp:
+    """`extra_packages` combines across every layer instead of being replaced."""
+
+    def _packages(self, profile: str = "default") -> list[str]:
+        cfg = get_user_config().effective(profile)
+        return get_effective_agent_config(cfg.agent or "pi", cfg).flake.extra_packages
+
+    def test_global_project_and_profile_lists_combine(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, "extra_packages: [curl]\n")
+        _write(
+            isolated_paths,
+            f"project/{CONFIG_NAME}",
+            "extra_packages: [uv, curl]\nprofiles:\n  audio:\n    extra_packages: [sox]\n",
+        )
+        assert self._packages() == ["curl", "uv"]
+        assert self._packages("audio") == ["curl", "uv", "sox"]
+
+    def test_same_profile_in_both_files_combines(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, "profiles:\n  p:\n    extra_packages: [jq]\n")
+        project = "profiles:\n  p:\n    extra_packages: [uv]\n"
+        _write(isolated_paths, f"project/{CONFIG_NAME}", project)
+        assert self._packages("p") == ["jq", "uv"]
+
+    def test_shorthand_and_flake_field_combine(self, isolated_paths):
+        _write(
+            isolated_paths,
+            CONFIG_NAME,
+            "extra_packages: [uv]\nflake:\n  extra_packages: [jq]\n",
+        )
+        assert sorted(self._packages()) == ["jq", "uv"]
+
+    def test_other_lists_still_replace(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, "extra_args: [--a]\n")
+        _write(isolated_paths, f"project/{CONFIG_NAME}", "extra_args: [--b]\n")
+        assert get_user_config().extra_args == ["--b"]

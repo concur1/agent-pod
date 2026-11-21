@@ -12,7 +12,8 @@
 #
 # Merge semantics: dicts (flake, tmpfs_mounts) merge key-by-key; lists
 # and scalars are replaced — EXCEPT `files`, which is APPENDED to the bundled
-# agent's list so your entries are added without dropping the agent's own.
+# agent's list so your entries are added without dropping the agent's own, and
+# `extra_packages`, which ADDS UP across global, project and profile layers.
 
 # Default agent for `ap run`/`build`/`sessions` when none is given on the CLI.
 # agent: opencode

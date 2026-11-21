@@ -17,17 +17,30 @@ def expand_host_path(source: str) -> Path:
     return Path(os.path.expandvars(source)).expanduser()
 
 
-def deep_merge(base: dict, override: dict) -> dict:
+# Lists that add up across config layers instead of being replaced, at any
+# depth (top level, `flake`, a profile): packages only ever add tools.
+APPENDED_KEYS = frozenset({"extra_packages"})
+
+
+def union(base: list, override: list) -> list:
+    """`base` then `override`'s new items, order kept, duplicates dropped."""
+    return list(dict.fromkeys([*base, *override]))
+
+
+def deep_merge(base: dict, override: dict, append: frozenset[str] = APPENDED_KEYS) -> dict:
     """Deep-merge `override` onto `base`: dicts merge key-by-key, else replace.
 
-    Lists and scalars in `override` fully replace the base value; nested dicts
-    (e.g. `flake`, `tmpfs_mounts`) merge field-by-field. This gives predictable
-    precedence across config layers without surprising append behavior.
+    Lists and scalars in `override` replace the base value, except lists under
+    an `append` key, which are unioned; nested dicts (e.g. `flake`,
+    `tmpfs_mounts`) merge field-by-field.
     """
     merged = dict(base)
     for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = deep_merge(merged[key], value)
+        current = merged.get(key)
+        if isinstance(value, dict) and isinstance(current, dict):
+            merged[key] = deep_merge(current, value, append)
+        elif key in append and isinstance(value, list) and isinstance(current, list):
+            merged[key] = union(current, value)
         else:
             merged[key] = value
     return merged
@@ -460,7 +473,8 @@ class ProfileConfig(BaseModel):
         description=(
             "Nix packages to add to the agent's flake image (shorthand for "
             "`flake.extra_packages`, so it applies to whichever agent is run). "
-            "A single string is accepted as a one-item list."
+            "Adds up across layers: global, project and profile lists are combined, "
+            "never replaced. A single string is accepted as a one-item list."
         ),
     )
     allow_unfree: bool | None = Field(

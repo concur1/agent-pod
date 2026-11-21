@@ -45,7 +45,8 @@ different `network.allow` (see [Network egress](network.md)).
 
 Config layers merge lowest-to-highest precedence
 (`bundled < global < project < CLI flags`) with simple, predictable rules:
-dicts merge key-by-key, lists and scalars are replaced, and `files` is
-appended. The append-only exception for `files` exists so your mounts add to —
-rather than silently drop — the agent's own built-in instruction/skill
-mounts. The full rules live in the [config reference](../reference/config.md).
+dicts merge key-by-key, lists and scalars are replaced, and `files` and
+`extra_packages` are appended. The exception for `files` exists so your mounts
+add to — rather than silently drop — the agent's own built-in
+instruction/skill mounts; `extra_packages` adds up because a profile that
+needs one more tool never means "and drop the rest". The full rules live in the [config reference](../reference/config.md).

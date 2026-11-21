@@ -29,7 +29,7 @@ rejected when the config loads. The change applies from the next `ap run`;
 check it with `ap plan`, whose network section lists every allowed host.
 
 !!! warning "`allow` replaces, it doesn't add"
-    Like every list except `files`, a profile's `network.allow` **replaces**
+    Unlike `files` and `extra_packages`, a profile's `network.allow` **replaces**
     the top-level one. A profile that needs one more host must repeat the
     top-level hosts too. Setting only `network.mode` in a profile keeps the
     top-level `allow`.
