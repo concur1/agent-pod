@@ -22,7 +22,8 @@
 #   SPIKE_IMAGE           proxy/client image (default: python:3.12-alpine, digest-pinned)
 #   SPIKE_TTL             seconds before the proxy exits on its own (default 900)
 #   SPIKE_DISCOVER_COPY   space-separated HOST:CONTAINER paths for --discover to
-#                         copy (following symlinks) into a temp dir and mount
+#                         copy (following a symlinked top-level path; inner
+#                         symlinks stay links) into a temp dir and mount
 #                         writable, so the agent gets its config/credentials
 #                         without touching the originals; deleted afterwards.
 #                         e.g. "$HOME/.claude:/root/.claude $HOME/.claude.json:/root/.claude.json"
@@ -248,7 +249,7 @@ if [ "${1:-}" = "--discover" ]; then
       exit 2
     }
     copy="$copies/$(printf '%s' "$dest" | tr '/' '_')"
-    cp -RL "$src" "$copy" || exit 2
+    cp -RH "$src" "$copy" || exit 2
     copy_args+=(-v "$copy:$dest:z")
     result INFO "copied $src -> $dest (temporary, writable)"
   done
