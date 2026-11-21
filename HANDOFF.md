@@ -7,29 +7,13 @@ its contents are acted on or moved elsewhere.
 
 ## First thing to do
 
-The last commit, `c703bbd` (headless task runs + `--init`), is **unverified**:
-the previous sandbox ran out of pids (2041/2048 zombie `git` processes — see
-"Environment" below) before the final `make check` / `make test`. Lint, types
-and 412 tests passed just before three small follow-up edits:
+Done since: `c703bbd` passes `make check` / `make test`; `--init` confirmed
+(PID 1 is `podman-init`, no zombie buildup); the egress orphan sweep confirmed
+on the host.
 
-- `--init` added to the agent `podman run` (`container/runner.py`,
-  `_podman_command`) and the export sidecar (`container/session_repo.py`,
-  `sidecar_command`);
-- `tests/conftest.py`: autouse fixture disabling git background maintenance;
-- docs (guides/tasks.md, reference/cli.md, container README, skill, todo).
-
-Run `make format`, `make check`, `make test`, fix anything, commit.
-
-Then ask the user to verify on their host (they run podman; the sandbox can't):
-
-1. `ap run --task "Create hello.txt containing hi and commit it"`, and from
-   another terminal `ap logs -f` while it runs; check the printed result line,
-   `result.json`, and that the branch arrived.
-2. That a long-running session no longer accumulates zombies
-   (`--init`): e.g. `podman top <instance>` shows catatonit/init as PID 1.
-3. Still open from egress: the orphan sweep — `kill -9` the `ap` process,
-   `podman rm -f` the agent if it survived, wait 2 min, launch again → the
-   session's `-egress` proxy and `-net` network are gone.
+Still to verify on the user's host: `ap run --task "Create hello.txt containing
+hi and commit it"`, and from another terminal `ap logs -f` while it runs; check
+the printed result line, `result.json`, and that the branch arrived.
 
 ## What was built this session (all on this branch)
 
@@ -47,7 +31,7 @@ Then ask the user to verify on their host (they run podman; the sandbox can't):
   `/run/agent-pod/egress`, exit summary. claude `required_hosts`:
   `api.anthropic.com`, `mcp-proxy.anthropic.com`; telemetry off via
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. Repo allows `api.deepseek.com`,
-  `api.scaleway.ai`. Verified on host except the orphan sweep.
+  `api.scaleway.ai`. Verified on host.
   `scripts/spike-egress.sh` is the podman-networking diagnostic.
 - **Global config** moved to `~/.agent-pod.yaml` (old path read with a warning).
 - **`extra_packages` adds up** across bundled/global/project/profile layers
