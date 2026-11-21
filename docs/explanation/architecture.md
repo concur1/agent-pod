@@ -38,9 +38,8 @@ copy. That keeps the common case (`agent: pi` plus a flag) one line, while
 still letting a profile flip a bundled read-only mount to read/write or pin a
 different harness.
 
-The one thing still not expressible per profile is container networking —
-sandbox egress is all-or-nothing — so "only reach the API endpoint" remains a
-natural next step.
+That includes networking: a profile can switch `network.mode` or give a
+different `network.allow` (see [Network egress](network.md)).
 
 ## Why config merges the way it does
 

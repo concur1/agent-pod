@@ -14,6 +14,7 @@ nav = [
     "guides/mounts.md",
     "guides/secrets.md",
     "guides/git.md",
+    "guides/network.md",
     "guides/skills.md",
     "guides/recipes.md",
   ] },
@@ -24,6 +25,7 @@ nav = [
   { "Explanation" = [
     "explanation/design.md",
     "explanation/git-sessions.md",
+    "explanation/network.md",
     "explanation/architecture.md",
   ] },
 ]

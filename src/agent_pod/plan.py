@@ -7,13 +7,13 @@ flagged `[secret]`, never shown.
 import os
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent_pod.container.egress import PROXY_ENV_NAMES, network_summary
 from agent_pod.container.runner import (
     SANDBOX_CAPABILITIES,
     SANDBOX_HOST_NETWORK,
-    SANDBOX_NETWORK,
     SECRET_ENV_RE,
     Mount,
     resolve_run,
@@ -42,6 +42,7 @@ class Plan:
     mounts: list[Mount]
     envs: list[EnvVar]
     export_namespace: str | None = None
+    network: list[str] = field(default_factory=list)
 
 
 def _display(path: Path | None) -> str:
@@ -91,17 +92,17 @@ def build_plan(
         env=env,
     )
     envs = build_envs(resolved.config, env)
-    if resolved.ephemeral_repo is not None:
-        envs = [
-            EnvVar(name=key, forwarded=False, internal=True)
-            for key in entrypoint_env(resolved.ephemeral_repo)
-        ] + envs
+    internal = list(entrypoint_env(resolved.ephemeral_repo)) if resolved.ephemeral_repo else []
+    if resolved.config.network.mode == "allowlist":
+        internal += PROXY_ENV_NAMES
+    envs = [EnvVar(name=key, forwarded=False, internal=True) for key in internal] + envs
     return Plan(
         agent=agent,
         session=session,
         mounts=resolved.mounts,
         envs=envs,
         export_namespace=resolved.ephemeral_repo.namespace if resolved.ephemeral_repo else None,
+        network=network_summary(resolved.config),
     )
 
 
@@ -178,17 +179,12 @@ def render_plan(plan: Plan, *, color: bool = True) -> str:
             ]
         )
 
-    lines.extend(_render_security(width))
+    lines.extend(_render_security(plan.network, width))
     return "\n".join(lines)
 
 
-def _render_security(width: int) -> list[str]:
-    """Truthful network + capability posture (no hardening flags are passed)."""
-    network = (
-        "Full outbound (default bridge) — no restriction"
-        if SANDBOX_NETWORK == "full"
-        else "None — no outbound traffic"
-    )
+def _render_security(network: list[str], width: int) -> list[str]:
+    """Truthful network + capability posture (no capability hardening is passed)."""
     caps = (
         "podman defaults (root) — no hardening"
         if SANDBOX_CAPABILITIES == "default"
@@ -198,7 +194,7 @@ def _render_security(width: int) -> list[str]:
         "",
         "NETWORK & CAPABILITIES",
         "─" * width,
-        f"  {'Network Access':<16}: {network}",
+        *(f"  {line}" for line in network),
         f"  {'Host Network':<16}: {'Enabled' if SANDBOX_HOST_NETWORK else 'Disabled'}",
         f"  {'Capabilities':<16}: {caps}",
     ]

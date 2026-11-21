@@ -12,8 +12,22 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_pod.config import get_effective_agent_config
-from agent_pod.container.builder import build_image
+from agent_pod.container.builder import build_image, ensure_egress_image
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
+from agent_pod.container.egress import (
+    DENIED_DIR_CONTAINER,
+    DENIED_LOG_CONTAINER,
+    PROXY_ENV_NAMES,
+    Egress,
+    agent_network_args,
+    denied_summary,
+    network_summary,
+    proxy_env,
+    read_denied,
+    start_egress,
+    stop_egress,
+    sweep_orphan_egress,
+)
 from agent_pod.container.session_repo import (
     HOST_GITDIR_CONTAINER,
     SESSION_REPO_CONTAINER,
@@ -90,10 +104,10 @@ class Mount:
     shared: bool = False
 
 
-# Network + kernel-capability posture granted to the sandbox container. The
-# runner passes no `--network` or `--cap-*` flags, so these are podman's
-# defaults; keep in sync with `_podman_command` so `ap plan` stays truthful.
-SANDBOX_NETWORK = "full"  # "full" (default bridge) | "none"
+# Kernel-capability posture granted to the sandbox container. The runner passes
+# no `--cap-*` or host-network flags, so these are podman's defaults; keep in
+# sync with `_podman_command` so `ap plan` stays truthful. Network egress is
+# per-config (see container/egress.py).
 SANDBOX_HOST_NETWORK = False
 SANDBOX_CAPABILITIES = "default"  # "default" (no drop) | "drop_all"
 
@@ -304,6 +318,11 @@ def repo_workspace(
     )
 
 
+def egress_log_dir(agent_host_dir: Path) -> Path:
+    """Where the egress proxy writes its denial log (dot-prefixed: not a session)."""
+    return agent_host_dir / ".egress"
+
+
 def agent_state_dir(agent_name: str, session: str) -> Path:
     """Host state dir for an agent session: `<state>/<agent>[/<session>]`."""
     return BASE_STATE_DIR / (agent_name if session == "default" else f"{agent_name}/{session}")
@@ -388,9 +407,24 @@ def _instructions_content(
         for entry in context_entries:
             lines.append(f"@{CONTEXTS_CONTAINER_DIR}/{entry.name}")
 
-    network = "Full outbound (default bridge)" if SANDBOX_NETWORK == "full" else "No outbound"
     host_net = "enabled" if SANDBOX_HOST_NETWORK else "disabled"
-    lines.extend(["", "## Sandbox access", "", f"{network} network, host network {host_net}.", ""])
+    lines.extend(["", "## Sandbox access", "", "### Network", ""])
+    lines.extend(network_summary(config))
+    lines.extend(["", f"Host network: {host_net}."])
+    if config.network.mode == "allowlist":
+        lines.extend(
+            [
+                "",
+                "There is no DNS and no direct route out, so tools must use the HTTP(S) "
+                "proxy (`HTTPS_PROXY` is set). A blocked request fails with "
+                "`403 Blocked by agent-pod: ...`, and every refusal is listed in "
+                f"`{DENIED_LOG_CONTAINER}`. If a network call fails, check that file "
+                "first. To allow a host, follow the `agent-pod-config` skill (network "
+                "section): add it to `network.allow` in `.agent-pod.yaml`, which takes "
+                "effect next session, or ask the user.",
+            ]
+        )
+    lines.append("")
 
     lines.extend(["### Installed tools", ""])
     lines.append("- the agent CLI, `bash`, `git` — always in the image")
@@ -594,6 +628,17 @@ def build_mounts(
         )
     )
 
+    if config.network.mode == "allowlist":
+        mounts.append(
+            Mount(
+                host_path=egress_log_dir(agent_host_dir),
+                container_path=DENIED_DIR_CONTAINER,
+                mode="ro",
+                kind="egress",
+                description="egress proxy refusals (denied.log)",
+            )
+        )
+
     for container_path, mount_options in config.tmpfs_mounts.items():
         mounts.append(
             Mount(
@@ -730,6 +775,7 @@ class ResolvedRun:
     config: AgentConfig
     ephemeral_repo: EphemeralRepo | None
     mounts: list[Mount]
+    state_dir: Path
 
 
 def resolve_run(
@@ -781,7 +827,9 @@ def resolve_run(
         ephemeral_repo=ephemeral_repo,
         env=env,
     )
-    return ResolvedRun(config=config, ephemeral_repo=ephemeral_repo, mounts=mounts)
+    return ResolvedRun(
+        config=config, ephemeral_repo=ephemeral_repo, mounts=mounts, state_dir=host_dir
+    )
 
 
 def missing_passthrough_envs(config: AgentConfig, env: Mapping[str, str]) -> list[str]:
@@ -800,6 +848,7 @@ def _podman_command(
     env: Mapping[str, str],
     mounts: list[Mount],
     internal_env: Mapping[str, str] | None = None,
+    network_args: list[str] | None = None,
 ) -> list[str]:
     cmd = [
         "podman",
@@ -817,6 +866,8 @@ def _podman_command(
         # startup; the entrypoint `cd`s into it itself. /sandbox always exists.
         "/sandbox",
     ]
+
+    cmd += network_args or []
 
     if use_bash:
         cmd += ["--entrypoint", "bash"]
@@ -902,8 +953,10 @@ def run_agent(
         settings_file = None
 
     cwd = Path.cwd()
-    # Work from sessions of this repo whose `ap` died before importing it.
+    # Work from sessions of this repo whose `ap` died before importing it, and
+    # egress proxies/networks whose session's `ap` died before removing them.
     recover_orphan_sessions(cwd, BASE_STATE_DIR)
+    sweep_orphan_egress(container_running)
     cleanup_stale_container(instance_name)
 
     # Leftover agent branches from crashed or legacy sessions accumulate; sweep
@@ -911,6 +964,8 @@ def run_agent(
     tidy_noop_branches(cwd)
 
     build_image(agent_name, config, settings_file)
+    if config.network.mode == "allowlist":
+        ensure_egress_image()
 
     # Assemble the run exactly as `ap plan` previews it: effective config,
     # per-session state (created + seeded), ephemeral git exposure, and mounts.
@@ -944,9 +999,10 @@ def run_agent(
     # (not at module scope) because plan.py imports from this module.
     from agent_pod.plan import EnvVar, Plan, build_envs, color_enabled, render_plan
 
+    allowlist = config.network.mode == "allowlist"
     envs = build_envs(config, os.environ)
-    if ephemeral_repo is not None:
-        envs = [EnvVar(name=key, forwarded=False, internal=True) for key in internal_env] + envs
+    internal_names = [*internal_env, *(PROXY_ENV_NAMES if allowlist else ())]
+    envs = [EnvVar(name=key, forwarded=False, internal=True) for key in internal_names] + envs
 
     plan = Plan(
         agent=agent_name,
@@ -954,8 +1010,16 @@ def run_agent(
         mounts=mounts,
         envs=envs,
         export_namespace=ephemeral_repo.namespace if ephemeral_repo else None,
+        network=network_summary(config),
     )
     print(render_plan(plan, color=color_enabled()))
+
+    egress: Egress | None = None
+    if allowlist:
+        egress = start_egress(
+            instance_name, config.allowed_hosts, egress_log_dir(resolved.state_dir)
+        )
+        internal_env = {**internal_env, **proxy_env(egress)}
 
     command = _podman_command(
         agent_name=agent_name,
@@ -967,6 +1031,7 @@ def run_agent(
         env=os.environ,
         mounts=mounts,
         internal_env=internal_env or None,
+        network_args=agent_network_args(config.network.mode, egress),
     )
 
     watcher = None
@@ -997,6 +1062,20 @@ def run_agent(
     finally:
         if ephemeral_repo is not None:
             finish_session(cwd, instance_name, ephemeral_repo, watcher)
+        if egress is not None:
+            _finish_egress(egress)
+
+
+def _finish_egress(egress: Egress) -> None:
+    """Remove the session's proxy and network, then report what it refused."""
+    previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        stop_egress(egress)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    for line in denied_summary(read_denied(egress.log_dir)):
+        print(line, file=sys.stderr)
 
 
 def _run_podman(command: list[str], instance_name: str) -> None:

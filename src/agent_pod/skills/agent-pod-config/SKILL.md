@@ -1,6 +1,6 @@
 ---
 name: agent-pod-config
-description: How to read, write, and edit agent-pod's `.agent-pod.yaml` sandbox config — mounts, profiles, passthrough env vars, nix packages, and the image/flake overrides. Use when a task involves configuring agent-pod itself (creating or editing .agent-pod.yaml, adding a mount or profile, or changing the sandbox's tools/envs).
+description: How to read, write, and edit agent-pod's `.agent-pod.yaml` sandbox config — mounts, profiles, passthrough env vars, network allowlist, nix packages, and the image/flake overrides. Use when a task involves configuring agent-pod itself (creating or editing .agent-pod.yaml, adding a mount or profile, allowing a blocked host, or changing the sandbox's tools/envs).
 ---
 
 # Configuring agent-pod (`.agent-pod.yaml`)
@@ -57,6 +57,7 @@ Common ones; agent-pod's `docs/reference/config.md` and the annotated
 | `extra_packages` | Nix packages added to the image (e.g. `uv`, `jq`); shorthand for `flake.extra_packages`. |
 | `flake` | Image/flake overrides: `dir`, `extra_packages`, `allow_unfree`, `permitted_insecure`. |
 | `prompt` | Custom text injected into the generated agent instructions. |
+| `network` | Egress: `mode` (`allowlist` default, `full`, `none`) and `allow` (extra hosts). See below. |
 | `profile` / `profiles` | Default profile and named profile overlays. |
 | `image_tag`, `container_name`, `container_home`, `tmpfs_mounts` | Lower-level container settings. |
 
@@ -125,6 +126,66 @@ passthrough_envs:
 
 The var is only forwarded when it is set in the launching shell; a missing one
 aborts the launch with an error. Credential-looking names are flagged `[secret]`.
+
+## Network access (`network`)
+
+By default the sandbox has **no direct route out and no DNS**. HTTP(S) goes
+through an egress proxy (`HTTPS_PROXY` is set) that only connects to the
+agent's own required hosts (e.g. its model API) plus `network.allow`, and only
+to public addresses. Nothing else is allowed by default — not package
+registries, not GitHub.
+
+**Recognising a block:** the request fails with
+`403 Blocked by agent-pod: add <host> to network.allow in .agent-pod.yaml`
+(often wrapped, e.g. `Tunnel connection failed: 403 ...` or `ProxyError`).
+Every refusal is also listed in `/run/agent-pod/egress/denied.log` as
+`KIND COUNT HOST` — check it whenever a network call fails or hangs:
+
+| Kind | Meaning | Fix |
+|---|---|---|
+| `BLOCK` | host not allowlisted | add it to `network.allow` |
+| `PRIVATE` | host resolves to a loopback/LAN/metadata address | not allowable by design |
+| `UNRESOLVED` | host doesn't resolve | check the hostname |
+
+A tool that resolves names itself instead of using the proxy (some SSH/git
+transports, raw sockets, tools ignoring `HTTPS_PROXY`) fails with a DNS or
+connection error and **never shows up in the log**. Prefer HTTPS remotes and
+proxy-aware tools.
+
+**Allowing a host:**
+
+```yaml
+network:
+  allow:
+    - pypi.org
+    - "*.pythonhosted.org"   # any subdomain (not the domain itself)
+```
+
+Entries are hostnames or `*.domain`; IPs, ports, URLs and a bare `*` are
+rejected. **`allow` replaces, not extends**: a profile that sets its own
+`network.allow` must repeat the top-level hosts it still needs (setting only
+`network.mode` in a profile keeps the top-level `allow`). The change applies to
+the **next** session: commit it to the project's `.agent-pod.yaml` (it reaches
+the user like any other commit) and tell the user why it's needed — or ask them
+to add it. Only allow what the task needs; every allowed host is also a way for
+data to leave the sandbox.
+
+Common hosts:
+
+| Need | Hosts |
+|---|---|
+| Python packages (pip, uv) | `pypi.org`, `files.pythonhosted.org` |
+| npm | `registry.npmjs.org` |
+| GitHub over HTTPS | `github.com`, `codeload.github.com`, `objects.githubusercontent.com` |
+| Nix binary cache | `cache.nixos.org` |
+| Hugging Face | `huggingface.co`, plus its download CDN hosts |
+
+Downloads often redirect to CDN hosts not listed here; after a failed run,
+`denied.log` names exactly which ones to add.
+
+`network: {mode: full}` removes the restriction entirely and `{mode: none}`
+removes networking; both are the user's call, not something to switch to
+quietly.
 
 ## Rules
 

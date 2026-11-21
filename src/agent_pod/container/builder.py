@@ -473,3 +473,44 @@ def build_image(
         cache_file.write_text(digest)
     finally:
         shutil.rmtree(context_dir, ignore_errors=True)
+
+
+# The egress proxy's own image (see container/egress_proxy/): a minimal python plus the
+# stdlib-only proxy, built nix-in-docker like the agents but with no runtime layer.
+EGRESS_FLAKE_DIR = Path(__file__).resolve().parent / "egress_proxy"
+EGRESS_FLAKE_FILES = ("flake.nix", "flake.lock", "proxy.py")
+EGRESS_IMAGE = _flake_image_base("egress")
+
+
+def _egress_input_hash(flake_dir: Path) -> str:
+    h = hashlib.sha256()
+    for name in EGRESS_FLAKE_FILES:
+        h.update(b"\x00" + name.encode() + b"\x00")
+        h.update((flake_dir / name).read_bytes())
+    return h.hexdigest()
+
+
+def ensure_egress_image() -> None:
+    """Build the egress proxy image unless an up-to-date one exists.
+
+    Raises:
+        SystemExit: If the build fails.
+    """
+    digest = _egress_input_hash(EGRESS_FLAKE_DIR)
+    cache_file = CACHE_DIR / f"{EGRESS_IMAGE.replace('/', '_')}.hash"
+    if (
+        cache_file.exists()
+        and cache_file.read_text().strip() == digest
+        and _image_exists(EGRESS_IMAGE)
+    ):
+        return
+    print("Building the egress proxy image...")
+    context_dir = Path(tempfile.mkdtemp(prefix="agent-pod-egress-"))
+    try:
+        for name in EGRESS_FLAKE_FILES:
+            shutil.copy2(EGRESS_FLAKE_DIR / name, context_dir / name)
+        _build_flake_image(context_dir, "egress")
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(digest)
+    finally:
+        shutil.rmtree(context_dir, ignore_errors=True)

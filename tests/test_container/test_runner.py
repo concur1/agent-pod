@@ -9,6 +9,7 @@ import pytest
 
 from agent_pod.config import get_agent_config, get_effective_agent_config
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
+from agent_pod.container.egress import Egress
 from agent_pod.container.runner import (
     _run_podman,
     build_mounts,
@@ -17,7 +18,25 @@ from agent_pod.container.runner import (
     run_agent,
     tidy_noop_branches,
 )
-from agent_pod.types import FileMount, PassthroughEnv
+from agent_pod.types import FileMount, NetworkOverrides, PassthroughEnv, ProfileConfig
+
+
+@pytest.fixture(autouse=True)
+def _stub_egress(monkeypatch, tmp_path):
+    """Allowlist is the default network mode; never build or start a real proxy."""
+    started = []
+
+    def fake_start(instance, allowed, log_dir):
+        log_dir.mkdir(parents=True, exist_ok=True)
+        egress = Egress(instance, f"{instance}-net", f"{instance}-egress", "10.89.0.200", log_dir)
+        started.append((egress, allowed))
+        return egress
+
+    monkeypatch.setattr("agent_pod.container.runner.ensure_egress_image", lambda: None)
+    monkeypatch.setattr("agent_pod.container.runner.start_egress", fake_start)
+    monkeypatch.setattr("agent_pod.container.runner.stop_egress", lambda egress: None)
+    monkeypatch.setattr("agent_pod.container.runner.sweep_orphan_egress", lambda running: None)
+    return started
 
 
 def _config_with(agent: str, **updates):
@@ -1386,3 +1405,61 @@ class TestLaunchScreen:
         assert "NETWORK & CAPABILITIES" in out
         assert "pi  ·  session: default" in out
         assert "hello" in captured["args"]
+
+
+class TestRunAgentEgress:
+    """The agent joins only its session's internal network, reaching out through
+    the proxy; full/none modes skip the proxy entirely."""
+
+    def _run(self, monkeypatch, tmp_path, user_cfg=None, agent="claude", on_run=None):
+        _patch_prereqs(monkeypatch, tmp_path)
+        captured = {}
+
+        def fake_run(command, instance_name=None):
+            captured["args"] = command
+            if on_run is not None:
+                on_run()
+            raise SystemExit(0)
+
+        monkeypatch.setattr("agent_pod.container.runner._run_podman", fake_run)
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(SystemExit):
+            run_agent(agent, [], ephemeral=False, user_cfg=user_cfg)
+        return captured["args"]
+
+    def test_allowlist_routes_through_the_proxy(self, tmp_path, monkeypatch, _stub_egress):
+        cfg = ProfileConfig(ephemeral=False, network=NetworkOverrides(allow=["pypi.org"]))
+        args = self._run(monkeypatch, tmp_path, user_cfg=cfg)
+
+        ((egress, allowed),) = _stub_egress
+        assert allowed == ["api.anthropic.com", "mcp-proxy.anthropic.com", "pypi.org"]
+        assert args[args.index("--network") + 1] == egress.network
+        envs = {args[i + 1] for i, a in enumerate(args) if a == "-e"}
+        assert "HTTPS_PROXY=http://10.89.0.200:3128" in envs
+        assert "no_proxy=localhost,127.0.0.1,::1" in envs
+        assert f"{egress.log_dir}:/run/agent-pod/egress:ro,z" in args
+        assert egress.log_dir.name == ".egress"
+
+    @pytest.mark.parametrize(("mode", "expected"), [("full", None), ("none", "--network=none")])
+    def test_full_and_none_skip_the_proxy(
+        self, tmp_path, monkeypatch, _stub_egress, mode, expected
+    ):
+        cfg = ProfileConfig(ephemeral=False, network=NetworkOverrides(mode=mode))
+        args = self._run(monkeypatch, tmp_path, user_cfg=cfg)
+
+        assert _stub_egress == []
+        assert "--network" not in args
+        assert (expected in args) if expected else not any(a.startswith("--network") for a in args)
+        assert not any(a.startswith("HTTPS_PROXY=") for a in args)
+        assert not any(a.endswith(":/run/agent-pod/egress:ro,z") for a in args)
+
+    def test_exit_summary_names_blocked_hosts(self, tmp_path, monkeypatch, _stub_egress, capsys):
+        def block():
+            egress, _ = _stub_egress[0]
+            (egress.log_dir / "denied.log").write_text("BLOCK 3 pypi.org\n")
+
+        self._run(monkeypatch, tmp_path, user_cfg=ProfileConfig(ephemeral=False), on_run=block)
+
+        err = capsys.readouterr().err
+        assert "Blocked egress this session: pypi.org (3x)" in err
+        assert "network: {allow: [pypi.org]}" in err

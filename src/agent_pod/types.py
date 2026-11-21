@@ -1,10 +1,11 @@
 """Pydantic models for agent configuration validation."""
 
 import os
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 
 def expand_host_path(source: str) -> Path:
@@ -43,6 +44,68 @@ SHARED_STATE_DIR = ".shared"
 
 # Profile selected when `ap run`/`ap plan` get no profile and the config sets none.
 DEFAULT_PROFILE = "default"
+
+
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# A dotted hostname whose last label isn't all digits (so no IPv4), optionally
+# prefixed with `*.` to match any subdomain. No ports, schemes, paths or bare `*`.
+_HOST_PATTERN_RE = re.compile(rf"^(\*\.)?(?:{_HOST_LABEL}\.)+(?=[a-z0-9-]*[a-z])({_HOST_LABEL})$")
+
+
+def normalize_host_pattern(value: str) -> str:
+    """Validate an allowlist entry, lowercased and without a trailing dot."""
+    host = value.strip().lower().removesuffix(".")
+    if not _HOST_PATTERN_RE.match(host):
+        raise ValueError(
+            f"{value!r} is not a hostname or `*.domain` pattern (e.g. `pypi.org`, "
+            "`*.pythonhosted.org`); IP addresses, ports, URLs and a bare `*` are not allowed"
+        )
+    return host
+
+
+HostPattern = Annotated[str, AfterValidator(normalize_host_pattern)]
+
+NetworkMode = Literal["allowlist", "full", "none"]
+
+
+_NETWORK_MODE_DOC = (
+    "`allowlist` (default): the agent has no route out and no DNS; HTTP(S) goes "
+    "through an egress proxy that only connects to the agent's `required_hosts` "
+    "plus `allow`, and only to public addresses. `full`: unrestricted outbound "
+    "network. `none`: no network at all."
+)
+_NETWORK_ALLOW_DOC = (
+    "Hosts the agent may reach in `allowlist` mode, on top of its `required_hosts`: "
+    "exact hostnames or `*.domain` for any subdomain. Empty by default; a blocked "
+    "request names the host to add here."
+)
+
+
+class NetworkConfig(BaseModel):
+    """Sandbox egress: which hosts the agent may reach."""
+
+    mode: NetworkMode = Field(default="allowlist", description=_NETWORK_MODE_DOC)
+    allow: list[HostPattern] = Field(
+        default_factory=list,
+        examples=[["pypi.org", "*.pythonhosted.org"]],
+        description=_NETWORK_ALLOW_DOC,
+    )
+
+
+class NetworkOverrides(BaseModel):
+    """All-optional mirror of NetworkConfig so user configs can override any subset."""
+
+    mode: NetworkMode | None = Field(
+        default=None, examples=["allowlist"], description=_NETWORK_MODE_DOC
+    )
+    allow: list[HostPattern] | None = Field(
+        default=None,
+        examples=[["api.deepseek.com", "api.scaleway.ai"]],
+        description=(
+            _NETWORK_ALLOW_DOC + " Replaces (does not extend) the list from a lower layer, "
+            "so a profile that sets it must repeat the top-level hosts it needs."
+        ),
+    )
 
 
 class FlakeConfig(BaseModel):
@@ -266,6 +329,23 @@ class AgentConfig(BaseModel):
             "sandbox grants. Only rendered when set."
         ),
     )
+    network: NetworkConfig = Field(
+        default_factory=NetworkConfig,
+        description="Sandbox egress posture and allowlist (see NetworkConfig).",
+    )
+    required_hosts: list[HostPattern] = Field(
+        default_factory=list,
+        examples=[["api.anthropic.com"]],
+        description=(
+            "Hosts the agent harness itself needs (e.g. its model API); always "
+            "allowed in `allowlist` mode. Set by the bundled agent configs."
+        ),
+    )
+
+    @property
+    def allowed_hosts(self) -> list[str]:
+        """Everything the egress proxy lets through in `allowlist` mode."""
+        return list(dict.fromkeys([*self.required_hosts, *self.network.allow]))
 
     @property
     def writable_state(self) -> list[FileMount]:
@@ -434,6 +514,14 @@ class ProfileConfig(BaseModel):
         description=(
             "See AgentConfig.prompt — optional custom prompt injected into the "
             "generated agent instructions."
+        ),
+    )
+    network: NetworkOverrides | None = Field(
+        default=None,
+        examples=[{"allow": ["api.deepseek.com", "api.scaleway.ai"]}],
+        description=(
+            "Sandbox egress (see NetworkConfig). `mode` and `allow` override "
+            "separately, so a profile can switch `mode` and keep the top-level `allow`."
         ),
     )
 

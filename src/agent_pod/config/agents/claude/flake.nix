@@ -89,6 +89,10 @@
               # Keeps .claude.json inside the persisted config dir instead of
               # the container's ephemeral $HOME.
               "CLAUDE_CONFIG_DIR=/root/.claude"
+              # No telemetry, error reporting or auto-update checks: under the
+              # egress allowlist they would only be blocked (the image is
+              # nix-pinned, so there is nothing to auto-update anyway).
+              "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
               # The external pulse plugin is not in libasound's own store path,
               # and the host audio socket is mounted here by the user config.
               "ALSA_PLUGIN_DIR=${alsa-plugins}/lib/alsa-lib"

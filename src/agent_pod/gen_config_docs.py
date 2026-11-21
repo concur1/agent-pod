@@ -12,12 +12,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import UnionType
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
-from agent_pod.types import FileMount, FlakeOverrides, PassthroughEnv, UserConfig
+from agent_pod.types import FileMount, FlakeOverrides, NetworkOverrides, PassthroughEnv, UserConfig
 
 MARKER_START = "<!-- generated:config-keys:start -->"
 MARKER_END = "<!-- generated:config-keys:end -->"
@@ -41,6 +41,11 @@ GROUPS: list[tuple[str, str, type[BaseModel]]] = [
         PassthroughEnv,
     ),
     ("`flake` entries", "`flake` overrides the agent's flake config.", FlakeOverrides),
+    (
+        "`network` entries",
+        "`network` sets the sandbox's egress posture and allowlist.",
+        NetworkOverrides,
+    ),
 ]
 
 
@@ -58,6 +63,8 @@ def render_type(annotation: Any) -> str:
     if origin is None:
         return getattr(annotation, "__name__", str(annotation))
     args = get_args(annotation)
+    if origin is Annotated:
+        return render_type(args[0])
     if origin in (Union, UnionType):
         return " | ".join(render_type(a) for a in args)
     if origin is Literal:
