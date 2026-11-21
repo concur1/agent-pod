@@ -417,7 +417,8 @@ def _instructions_content(
                 "",
                 "There is no DNS and no direct route out, so tools must use the HTTP(S) "
                 "proxy (`HTTPS_PROXY` is set). A blocked request fails with "
-                "`403 Blocked by agent-pod: ...`, and every refusal is listed in "
+                "`403 Blocked by agent-pod: ...` (some clients, like curl without "
+                "`-v`, show only the 403), and every refusal is listed in "
                 f"`{DENIED_LOG_CONTAINER}`. If a network call fails, check that file "
                 "first. To allow a host, follow the `agent-pod-config` skill (network "
                 "section): add it to `network.allow` in `.agent-pod.yaml`, which takes "

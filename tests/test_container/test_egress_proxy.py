@@ -88,7 +88,9 @@ class TestPolicy:
 
     def test_ip_literals_are_never_allowlisted(self):
         decision = Policy(allow=("api.example.com",)).decide("[::1]", 443)
-        assert decision.kind == "PRIVATE" and "IP address" in decision.reason
+        assert decision.kind == "PRIVATE" and "not a public address" in decision.reason
+        decision = Policy(allow=("api.example.com",)).decide("169.254.169.254", 80)
+        assert decision.kind == "PRIVATE" and "not a public address" in decision.reason
         decision = Policy(allow=("api.example.com",)).decide("1.1.1.1", 443)
         assert decision.kind == "BLOCK" and "IP address" in decision.reason
 

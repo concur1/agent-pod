@@ -89,8 +89,9 @@ class Policy:
         except ValueError:
             pass
         else:
-            kind: Kind = "BLOCK" if self.public(host) else "PRIVATE"
-            return Decision(kind, reason=f"{shown} is an IP address; allowlist its hostname")
+            if not self.public(host):
+                return Decision("PRIVATE", reason=f"{shown} is not a public address")
+            return Decision("BLOCK", reason=f"{shown} is an IP address; allowlist its hostname")
         if not host_matches(host, self.allow):
             return Decision("BLOCK", reason=f"add {shown} to network.allow in .agent-pod.yaml")
         try:
