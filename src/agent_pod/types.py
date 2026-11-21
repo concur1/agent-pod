@@ -121,6 +121,69 @@ class NetworkOverrides(BaseModel):
     )
 
 
+_DURATION_RE = re.compile(r"^(\d+)([smh]?)$")
+_DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
+
+
+def parse_duration(value: str | int) -> int:
+    """Seconds in a duration like `90`, `45m` or `2h`; 0 means no limit."""
+    match = _DURATION_RE.match(str(value).strip().lower())
+    if not match:
+        raise ValueError(f"{value!r} is not a duration like `30s`, `45m` or `2h`")
+    return int(match.group(1)) * _DURATION_UNITS[match.group(2)]
+
+
+def _check_duration(value: str) -> str:
+    parse_duration(value)
+    return value
+
+
+Duration = Annotated[str, AfterValidator(_check_duration)]
+
+_MEMORY_RE = re.compile(r"^\d+(\.\d+)?[bkmg]?$")
+
+
+def _check_memory(value: str) -> str:
+    if not _MEMORY_RE.match(value.lower()):
+        raise ValueError(f"{value!r} is not a podman memory size like `512m` or `4g`")
+    return value.lower()
+
+
+class ResourcesConfig(BaseModel):
+    """Container resource limits; unset fields leave podman's defaults."""
+
+    cpus: float | None = Field(
+        default=None, gt=0, examples=[2], description="CPUs the sandbox may use (`--cpus`)."
+    )
+    memory: Annotated[str, AfterValidator(_check_memory)] | None = Field(
+        default=None,
+        examples=["4g"],
+        description="Memory limit (`--memory`), e.g. `512m` or `4g`.",
+    )
+    pids: int | None = Field(
+        default=None,
+        gt=0,
+        examples=[1024],
+        description="Maximum number of processes (`--pids-limit`).",
+    )
+
+
+class HeadlessConfig(BaseModel):
+    """How a harness runs a task unattended (`ap run --task`); set by the agent configs."""
+
+    args: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Agent arguments for an unattended task run; `{task}` is replaced by the "
+            "task text as a single argument. The profile's `extra_args` follow them."
+        ),
+    )
+    env: dict[str, str] = Field(
+        default_factory=dict,
+        description="Extra environment variables for unattended runs.",
+    )
+
+
 class FlakeConfig(BaseModel):
     """Flake-based build config: content comes from a nix flake, runtime from agent-pod."""
 
@@ -354,6 +417,18 @@ class AgentConfig(BaseModel):
             "allowed in `allowlist` mode. Set by the bundled agent configs."
         ),
     )
+    headless: HeadlessConfig = Field(
+        default_factory=HeadlessConfig,
+        description="How the harness runs `ap run --task` (see HeadlessConfig).",
+    )
+    resources: ResourcesConfig = Field(
+        default_factory=ResourcesConfig,
+        description="Container resource limits (see ResourcesConfig).",
+    )
+    task_timeout: Duration = Field(
+        default="60m",
+        description="Time limit for `ap run --task`; `0` means none.",
+    )
 
     @property
     def allowed_hosts(self) -> list[str]:
@@ -528,6 +603,23 @@ class ProfileConfig(BaseModel):
         description=(
             "See AgentConfig.prompt — optional custom prompt injected into the "
             "generated agent instructions."
+        ),
+    )
+    resources: ResourcesConfig | None = Field(
+        default=None,
+        examples=[{"cpus": 2, "memory": "4g", "pids": 1024}],
+        description=(
+            "Container resource limits for every run: `cpus` (`--cpus`), `memory` "
+            "(`--memory`, e.g. `4g`), `pids` (`--pids-limit`). Unset means podman's "
+            "defaults; fields override separately."
+        ),
+    )
+    task_timeout: Duration | None = Field(
+        default=None,
+        examples=["45m"],
+        description=(
+            "Time limit for `ap run --task` (`30s`, `45m`, `2h`; `0` for none). "
+            "Default 60m; `--timeout` overrides it."
         ),
     )
     network: NetworkOverrides | None = Field(

@@ -60,6 +60,8 @@ Common ones; agent-pod's `docs/reference/config.md` and the annotated
 | `flake` | Image/flake overrides: `dir`, `extra_packages`, `allow_unfree`, `permitted_insecure`. |
 | `prompt` | Custom text injected into the generated agent instructions. |
 | `network` | Egress: `mode` (`allowlist` default, `full`, `none`) and `allow` (extra hosts). See below. |
+| `resources` | Container limits for every run: `cpus`, `memory` (e.g. `4g`), `pids`. |
+| `task_timeout` | Time limit for `ap run --task` runs (`45m`, `2h`; `0` for none; default `60m`). |
 | `profile` / `profiles` | Default profile and named profile overlays. |
 | `image_tag`, `container_name`, `container_home`, `tmpfs_mounts` | Lower-level container settings. |
 

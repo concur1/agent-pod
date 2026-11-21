@@ -8,7 +8,13 @@ from agent_pod.config import get_effective_agent_config
 from agent_pod.container.egress import PROXY_ENV_NAMES
 from agent_pod.container.runner import Mount
 from agent_pod.plan import EnvVar, Plan, build_plan, render_plan
-from agent_pod.types import FileMount, NetworkOverrides, PassthroughEnv, ProfileConfig
+from agent_pod.types import (
+    FileMount,
+    NetworkOverrides,
+    PassthroughEnv,
+    ProfileConfig,
+    ResourcesConfig,
+)
 
 
 def _envs(*names: str) -> list[PassthroughEnv]:
@@ -483,3 +489,14 @@ class TestRenderPlan:
         assert not any(m.kind == "egress" for m in plan.mounts)
         assert "Host Network" in out and "Disabled" in out
         assert "no hardening" in out
+
+
+class TestResources:
+    def test_default_is_podman_defaults(self, isolated):
+        out = render_plan(build_plan(agent="pi", env={}), color=False)
+        assert "Resources       : podman defaults — no limits" in out
+
+    def test_limits_are_shown(self, isolated):
+        cfg = ProfileConfig(resources=ResourcesConfig(cpus=2, memory="4g"))
+        out = render_plan(build_plan(agent="pi", env={}, user_cfg=cfg), color=False)
+        assert "Resources       : --cpus 2 --memory 4g" in out

@@ -13,6 +13,7 @@ from agent_pod.config import (
     get_user_config,
 )
 from agent_pod.container import run_agent
+from agent_pod.container.run_result import OUTPUT_LOG, RESULT_FILE, find_runs, follow
 from agent_pod.container.session_repo import sidecar_name
 from agent_pod.log import configure_logging
 from agent_pod.types import (
@@ -22,6 +23,7 @@ from agent_pod.types import (
     FileMount,
     ProfileConfig,
     UserConfig,
+    parse_duration,
 )
 from agent_pod.utils.names import get_instance_name, humanized_id, valid_session_name
 
@@ -227,12 +229,41 @@ def _exec_shell(instance: str) -> int:
     return subprocess.run(["podman", "exec", "-it", instance, "bash"]).returncode or 0
 
 
+def _task_text(args: argparse.Namespace) -> str | None:
+    """The headless task from `--task`/`--task-file`, validated; None when interactive."""
+    task = getattr(args, "task", None)
+    task_file = getattr(args, "task_file", None)
+    if task_file is not None:
+        try:
+            task = Path(task_file).read_text()
+        except OSError as error:
+            print(f"Error: cannot read --task-file: {error}", file=sys.stderr)
+            raise SystemExit(2) from None
+    if task is not None and not task.strip():
+        print("Error: the task is empty.", file=sys.stderr)
+        raise SystemExit(2)
+    timeout = getattr(args, "timeout", None)
+    if timeout is not None:
+        if task is None:
+            print("Error: --timeout only applies to --task/--task-file runs.", file=sys.stderr)
+            raise SystemExit(2)
+        try:
+            parse_duration(timeout)
+        except ValueError as error:
+            print(f"Error: --timeout: {error}", file=sys.stderr)
+            raise SystemExit(2) from None
+    return task
+
+
 def _run(args: argparse.Namespace, use_bash: bool, label: str) -> None:
+    task = _task_text(args)
     # First-time setup: if no user config exists on any level, walk the user
-    # through generating one before launching the sandbox.
+    # through generating one before launching the sandbox (never for an
+    # unattended task, which can't answer it).
     from agent_pod.config.init import ensure_user_config
 
-    ensure_user_config(agent_hint=args.agent)
+    if task is None:
+        ensure_user_config(agent_hint=args.agent)
     profile, agent, eff, context_files = _resolve_target(args, label)
     # `ap shell`: attach to an already-open session instead of launching a fresh
     # container into an empty /sandbox worktree (which the bash entrypoint skips).
@@ -272,7 +303,25 @@ def _run(args: argparse.Namespace, use_bash: bool, label: str) -> None:
         context_files=context_files,
         settings_file=Path(settings_file).expanduser().resolve() if settings_file else None,
         user_cfg=eff,
+        task=task,
+        timeout=getattr(args, "timeout", None),
     )
+
+
+def cmd_logs(args: argparse.Namespace) -> None:
+    """`ap logs` — show (and with -f, follow) a headless task's output."""
+    runs = find_runs(_state_dir(), args.agent, args.session)
+    if not runs:
+        which = f" for session '{args.session}'" if args.session else ""
+        print(f"Error: no task runs found{which}.", file=sys.stderr)
+        raise SystemExit(1)
+    run = runs[-1]
+    print(f"Run: {run}", file=sys.stderr)
+    finished = (lambda: (run / RESULT_FILE).exists()) if args.follow else (lambda: True)
+    try:
+        follow(run / OUTPUT_LOG, finished, sys.stdout, raw=args.raw)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -584,6 +633,23 @@ def main() -> None:
         default=[],
         help="Additional arguments to pass to the agent.",
     )
+    task_source = run_parser.add_mutually_exclusive_group()
+    task_source.add_argument(
+        "--task",
+        default=None,
+        help=(
+            "Run this task unattended: no TTY, output to the run's log (see `ap logs`), "
+            "a result.json at the end, and the agent's exit code (124 on timeout)."
+        ),
+    )
+    task_source.add_argument(
+        "--task-file", metavar="PATH", default=None, help="Like --task, reading the task from PATH."
+    )
+    run_parser.add_argument(
+        "--timeout",
+        default=None,
+        help="Time limit for --task (e.g. 45m, 2h; 0 for none). Default: `task_timeout`, else 60m.",
+    )
 
     shell_parser = subparsers.add_parser(
         "shell",
@@ -674,6 +740,27 @@ def main() -> None:
         help="Remove a specific session: its container and session state dir.",
     )
 
+    logs_parser = subparsers.add_parser(
+        "logs",
+        parents=[_VERBOSE],
+        help="Show a headless task's output (the latest run unless a session is given)",
+    )
+    logs_parser.add_argument(
+        "session", nargs="?", default=None, help="Session whose latest task run to show."
+    )
+    logs_parser.add_argument(
+        "--agent", choices=get_all_agent_names(), default=None, help="Only this agent's runs."
+    )
+    logs_parser.add_argument(
+        "-f",
+        "--follow",
+        action="store_true",
+        help="Keep streaming new output until the task finishes.",
+    )
+    logs_parser.add_argument(
+        "--raw", action="store_true", help="Show the raw log (claude's JSON events unrendered)."
+    )
+
     plan_parser = subparsers.add_parser(
         "plan",
         parents=[_VERBOSE, _TARGET_OPTIONS],
@@ -718,6 +805,8 @@ def main() -> None:
             cmd_context(args)
         elif args.subcommand == "sessions":
             cmd_sessions(args)
+        elif args.subcommand == "logs":
+            cmd_logs(args)
         else:
             parser.print_help()
 

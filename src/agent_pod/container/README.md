@@ -199,6 +199,18 @@ Two repo modes, selected by the user config's `ephemeral` field:
   is mounted at `/sandbox` as before; no `AP_*` env, the entrypoint runs the
   agent directly.
 
+Headless tasks (`ap run --task`/`--task-file`, `run_result.py`): the agent's
+`headless.args` (with `{task}` substituted as one argument) and `headless.env`
+replace the interactive invocation, followed by the profile's `extra_args`.
+`_run_task` runs podman without `-it` and with no stdin, its output into the run
+folder's `output.log` (`<state>/.runs/<UTC stamp>/`, created just before launch
+together with `task.md`, mounted read-only at `/run/agent-pod/task.md`), and on
+`task_timeout`/`--timeout` stops the container with a 10s grace and returns 124.
+After the usual teardown, `_write_result` writes the host-observed
+`result.json` (status, exit code, timing, exported branches with commit counts,
+egress refusals, best-effort claude usage). `ap logs [-f]` renders or follows a
+run's log. `resources` adds `--cpus`/`--memory`/`--pids-limit` to every run.
+
 Network egress (`egress.py`), per the config's `network.mode`:
 
 - **`allowlist` (default):** `start_egress` creates `<instance>-net` with

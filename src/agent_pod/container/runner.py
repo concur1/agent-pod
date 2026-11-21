@@ -7,8 +7,10 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from agent_pod.config import get_effective_agent_config
@@ -27,6 +29,21 @@ from agent_pod.container.egress import (
     start_egress,
     stop_egress,
     sweep_orphan_egress,
+)
+from agent_pod.container.run_result import (
+    OUTPUT_LOG,
+    RESULT_FILE,
+    TASK_CONTAINER,
+    TASK_FILE,
+    TIMEOUT_EXIT_CODE,
+    DeniedEntry,
+    RunResult,
+    branch_results,
+    now,
+    parse_usage,
+    run_dir_for,
+    status_for,
+    substitute_task,
 )
 from agent_pod.container.session_repo import (
     HOST_GITDIR_CONTAINER,
@@ -52,6 +69,7 @@ from agent_pod.types import (
     FileMount,
     ProfileConfig,
     expand_host_path,
+    parse_duration,
 )
 from agent_pod.utils.names import get_instance_name, valid_session_name
 
@@ -358,6 +376,7 @@ def _instructions_content(
     config: AgentConfig,
     mounts: list[Mount],
     env: Mapping[str, str],
+    headless: bool = False,
 ) -> str:
     """The generated AGENTS.md: the bundled skill conventions plus the sandbox's grants.
 
@@ -380,6 +399,20 @@ def _instructions_content(
     )
     if config.prompt:
         lines.extend(["## Instructions", "", config.prompt, ""])
+    if headless:
+        lines.extend(
+            [
+                "## Headless task",
+                "",
+                "You are running unattended: nobody will answer questions or approve "
+                "anything until you finish. Your task is your prompt, and is also in "
+                f"`{TASK_CONTAINER}`. Work only on that task; where it is ambiguous, make "
+                "a reasonable choice and say so in your final message. Commit all work "
+                "before finishing — uncommitted work is lost. End with a short summary of "
+                "what you did and anything left undone.",
+                "",
+            ]
+        )
     git_skill = mounted_skills.get(BUILTIN_EPHEMERAL_GIT_WORKFLOW)
     if git_skill:
         lines.extend(
@@ -467,6 +500,7 @@ def build_mounts(
     prompts_dir: Path,
     ephemeral_repo: EphemeralRepo | None = None,
     env: Mapping[str, str] | None = None,
+    task_file: Path | None = None,
 ) -> list[Mount]:
     """Assemble every host mount and tmpfs the agent will get.
 
@@ -629,6 +663,17 @@ def build_mounts(
         )
     )
 
+    if task_file is not None:
+        mounts.append(
+            Mount(
+                host_path=task_file,
+                container_path=TASK_CONTAINER,
+                mode="ro",
+                kind="task",
+                description="the headless task",
+            )
+        )
+
     if config.network.mode == "allowlist":
         mounts.append(
             Mount(
@@ -662,6 +707,7 @@ def build_mounts(
                 config,
                 mounts,
                 os.environ if env is None else env,
+                headless=task_file is not None,
             )
         )
         mounts.append(
@@ -791,6 +837,7 @@ def resolve_run(
     env: Mapping[str, str] | None = None,
     settings_file: Path | None = None,
     prepare_state: bool = False,
+    task_file: Path | None = None,
 ) -> ResolvedRun:
     """Resolve a run's effective config, state dir, ephemeral repo, and mounts.
 
@@ -827,10 +874,28 @@ def resolve_run(
         prompts_dir=BASE_STATE_DIR / "prompts",
         ephemeral_repo=ephemeral_repo,
         env=env,
+        task_file=task_file,
     )
     return ResolvedRun(
         config=config, ephemeral_repo=ephemeral_repo, mounts=mounts, state_dir=host_dir
     )
+
+
+def resource_args(config: AgentConfig) -> list[str]:
+    limits = config.resources
+    args = []
+    if limits.cpus is not None:
+        args += ["--cpus", f"{limits.cpus:g}"]
+    if limits.memory is not None:
+        args += ["--memory", limits.memory]
+    if limits.pids is not None:
+        args += ["--pids-limit", str(limits.pids)]
+    return args
+
+
+def resources_summary(config: AgentConfig) -> str:
+    args = resource_args(config)
+    return " ".join(args) if args else "podman defaults — no limits"
 
 
 def missing_passthrough_envs(config: AgentConfig, env: Mapping[str, str]) -> list[str]:
@@ -850,12 +915,17 @@ def _podman_command(
     mounts: list[Mount],
     internal_env: Mapping[str, str] | None = None,
     network_args: list[str] | None = None,
+    tty: bool = True,
 ) -> list[str]:
     cmd = [
         "podman",
         "run",
         "--rm",
-        "-it",
+        *(["-it"] if tty else []),
+        # A real init as PID 1: it reaps orphaned processes (e.g. git's detached
+        # auto-maintenance), which the agent CLI as PID 1 never does, so a long
+        # session can't fill the pids limit with zombies.
+        "--init",
         "--stop-timeout",
         "0",
         "--pull=never",
@@ -869,6 +939,7 @@ def _podman_command(
     ]
 
     cmd += network_args or []
+    cmd += resource_args(config)
 
     if use_bash:
         cmd += ["--entrypoint", "bash"]
@@ -913,14 +984,22 @@ def run_agent(
     settings_file: Path | None = None,
     ephemeral: bool = False,
     user_cfg: ProfileConfig | None = None,
+    task: str | None = None,
+    timeout: str | None = None,
 ) -> None:
     """Launch an agent under a profile's effective config.
 
     `user_cfg` is the resolved config (top-level defaults + active profile
     overrides, see UserConfig.effective); when given it drives the agent config
-    (passthrough envs, tmpfs, flake, file mounts...) and `ephemeral`.
+    (passthrough envs, tmpfs, flake, file mounts...) and `ephemeral`. With
+    `task`, the agent runs it unattended (no TTY, output to the run folder's
+    log, killed after `timeout` or the config's `task_timeout`), and a
+    `result.json` is written; the exit code is the agent's, or 124 on timeout.
     """
     config = get_effective_agent_config(agent_name, user_cfg)
+    if task is not None and not config.headless.args:
+        print(f"Error: agent '{agent_name}' has no headless mode for --task.", file=sys.stderr)
+        raise SystemExit(2)
 
     missing = missing_passthrough_envs(config, os.environ)
     if missing:
@@ -968,6 +1047,9 @@ def run_agent(
     if config.network.mode == "allowlist":
         ensure_egress_image()
 
+    started = now()
+    run_dir = run_dir_for(agent_state_dir(agent_name, session), started) if task else None
+
     # Assemble the run exactly as `ap plan` previews it: effective config,
     # per-session state (created + seeded), ephemeral git exposure, and mounts.
     resolved = resolve_run(
@@ -980,6 +1062,7 @@ def run_agent(
         ephemeral=ephemeral,
         settings_file=settings_file,
         prepare_state=True,
+        task_file=run_dir / TASK_FILE if run_dir else None,
     )
     config = resolved.config
     ephemeral_repo = resolved.ephemeral_repo
@@ -1012,8 +1095,10 @@ def run_agent(
         envs=envs,
         export_namespace=ephemeral_repo.namespace if ephemeral_repo else None,
         network=network_summary(config),
+        resources=resources_summary(config),
     )
-    print(render_plan(plan, color=color_enabled()))
+    # A task's stdout is for its own output; ap's messages go to stderr.
+    print(render_plan(plan, color=color_enabled()), file=sys.stderr if task else sys.stdout)
 
     egress: Egress | None = None
     if allowlist:
@@ -1021,6 +1106,9 @@ def run_agent(
             instance_name, config.allowed_hosts, egress_log_dir(resolved.state_dir)
         )
         internal_env = {**internal_env, **proxy_env(egress)}
+    if task is not None:
+        internal_env = {**internal_env, **config.headless.env}
+        extra_args = substitute_task(config.headless.args, task) + extra_args
 
     command = _podman_command(
         agent_name=agent_name,
@@ -1033,6 +1121,7 @@ def run_agent(
         mounts=mounts,
         internal_env=internal_env or None,
         network_args=agent_network_args(config.network.mode, egress),
+        tty=task is None,
     )
 
     watcher = None
@@ -1052,8 +1141,21 @@ def run_agent(
         if start_sidecar(config.image_tag, instance_name, ephemeral_repo):
             watcher = ExportWatcher(cwd, ephemeral_repo).start()
 
+    timeout_s = parse_duration(timeout or config.task_timeout)
+    outcome: tuple[int, bool] | None = None
+    if run_dir is not None and task is not None:
+        # Created only now, so every run folder ends up with a result.json.
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / TASK_FILE).write_text(task)
+        print(
+            f"Task running as session '{session}'; follow it with `ap logs {session} -f`.",
+            file=sys.stderr,
+        )
     try:
-        _run_podman(command, instance_name)
+        if run_dir is None:
+            _run_podman(command, instance_name)
+        else:
+            outcome = _run_task(command, instance_name, run_dir / OUTPUT_LOG, timeout_s)
     except FileNotFoundError:
         print("Error: 'podman' executable was not found on your PATH.", file=sys.stderr)
         sys.exit(1)
@@ -1065,6 +1167,70 @@ def run_agent(
             finish_session(cwd, instance_name, ephemeral_repo, watcher)
         if egress is not None:
             _finish_egress(egress)
+        if run_dir is not None:
+            _write_result(
+                run_dir,
+                RunContext(agent_name, profile, session, started, timeout_s, cwd),
+                ephemeral_repo,
+                egress,
+                outcome,
+            )
+    if outcome is not None:
+        raise SystemExit(outcome[0])
+
+
+@dataclass(frozen=True)
+class RunContext:
+    agent: str
+    profile: str
+    session: str
+    started: datetime
+    timeout_s: int
+    cwd: Path
+
+
+def _write_result(
+    run_dir: Path,
+    ctx: RunContext,
+    ephemeral_repo: EphemeralRepo | None,
+    egress: Egress | None,
+    outcome: tuple[int, bool] | None,
+) -> None:
+    """Record what the host observed about a finished (or interrupted) task run."""
+    ended = now()
+    exit_code, timed_out = outcome if outcome is not None else (None, False)
+    log = run_dir / OUTPUT_LOG
+    log_text = log.read_text(errors="replace") if log.exists() else ""
+    result = RunResult(
+        status=status_for(exit_code, timed_out),
+        exit_code=exit_code,
+        agent=ctx.agent,
+        profile=ctx.profile,
+        session=ctx.session,
+        started=ctx.started,
+        ended=ended,
+        duration_s=round((ended - ctx.started).total_seconds(), 1),
+        timeout_s=ctx.timeout_s,
+        task_file=str(run_dir / TASK_FILE),
+        log_file=str(log),
+        branches=(
+            branch_results(ctx.cwd, ephemeral_repo.namespace, ephemeral_repo.base)
+            if ephemeral_repo is not None
+            else {}
+        ),
+        egress_denied=[
+            DeniedEntry(kind=d.kind, host=d.host, count=d.count)
+            for d in (read_denied(egress.log_dir) if egress is not None else [])
+        ],
+        usage=parse_usage(log_text),
+    )
+    (run_dir / RESULT_FILE).write_text(result.model_dump_json(indent=2) + "\n")
+    branches = ", ".join(f"{b} (+{r.commits})" for b, r in result.branches.items()) or "none"
+    print(
+        f"Task {result.status} (exit {exit_code}) in {result.duration_s:.0f}s; "
+        f"branches: {branches}\nResult: {run_dir / RESULT_FILE}",
+        file=sys.stderr,
+    )
 
 
 def _finish_egress(egress: Egress) -> None:
@@ -1091,6 +1257,43 @@ def _run_podman(command: list[str], instance_name: str) -> None:
     """
     logger.debug("podman: %s", " ".join(command))
     proc = subprocess.Popen(command)
+    with _removed_on_hangup(instance_name):
+        proc.wait()
+    raise SystemExit(proc.returncode or 0)
+
+
+def _run_task(
+    command: list[str], instance_name: str, log_path: Path, timeout_s: int
+) -> tuple[int, bool]:
+    """Run a headless task with output to `log_path`; (exit code, timed out).
+
+    No TTY and no stdin. After `timeout_s` (0: no limit) the container gets 10s
+    to stop before it's killed, and the exit code is 124.
+    """
+    logger.debug("podman: %s", " ".join(command))
+    with open(log_path, "wb") as log, _removed_on_hangup(instance_name):
+        proc = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
+        )
+        try:
+            return proc.wait(timeout=timeout_s or None), False
+        except subprocess.TimeoutExpired:
+            subprocess.run(
+                ["podman", "stop", "-t", "10", "--ignore", instance_name],
+                capture_output=True,
+                timeout=60,
+            )
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            return TIMEOUT_EXIT_CODE, True
+
+
+@contextmanager
+def _removed_on_hangup(instance_name: str) -> Iterator[None]:
+    """Force-remove the container if the terminal hangs up or ap is terminated."""
 
     def _force_remove(signum: int, frame) -> None:
         subprocess.run(
@@ -1110,8 +1313,7 @@ def _run_podman(command: list[str], instance_name: str) -> None:
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, _force_remove)
     try:
-        proc.wait()
+        yield
     finally:
         for sig in (signal.SIGHUP, signal.SIGTERM):
             signal.signal(sig, signal.SIG_DFL)
-    raise SystemExit(proc.returncode or 0)

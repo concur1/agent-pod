@@ -5,6 +5,14 @@ flake:
 image_tag: localhost/claude-sandbox:latest
 container_name: claude-sandbox-instance
 container_home: /root/.claude
+# Unattended `ap run --task`: print mode, streaming JSON events (so `ap logs`
+# can show progress and the final event carries cost/usage), and no permission
+# prompts — nobody is there to answer them; the sandbox is the boundary.
+# claude refuses to skip permissions as root unless IS_SANDBOX is set.
+headless:
+  args: ["-p", "{task}", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
+  env:
+    IS_SANDBOX: "1"
 # Hosts claude itself needs, always allowed by the egress proxy: the model API,
 # and claude.ai connectors (MCP). Telemetry is turned off in the image instead.
 required_hosts:

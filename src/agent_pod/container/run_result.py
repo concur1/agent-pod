@@ -1,0 +1,260 @@
+"""Headless task runs (`ap run --task`): the run folder, result.json, and logs.
+
+Each run gets `<session state>/.runs/<UTC timestamp>/` holding `task.md`, the
+agent's combined output (`output.log`) and a host-written `result.json` of
+facts the host measured itself. The agent's output is untrusted: usage figures
+are read from it best-effort and type-checked, and rendered log lines are
+stripped of terminal control characters.
+"""
+
+import json
+import re
+import subprocess
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, TextIO
+
+from pydantic import BaseModel
+
+RUNS_DIR = ".runs"
+TASK_FILE = "task.md"
+OUTPUT_LOG = "output.log"
+RESULT_FILE = "result.json"
+TASK_CONTAINER = "/run/agent-pod/task.md"
+TIMEOUT_EXIT_CODE = 124
+_STAMP = "%Y%m%dT%H%M%SZ"
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x9b]")
+
+Status = Literal["ok", "failed", "timeout", "interrupted"]
+
+
+class BranchResult(BaseModel):
+    sha: str
+    commits: int
+
+
+class DeniedEntry(BaseModel):
+    kind: str
+    host: str
+    count: int
+
+
+class Usage(BaseModel):
+    cost_usd: float | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+    num_turns: int | None = None
+
+
+class RunResult(BaseModel):
+    status: Status
+    exit_code: int | None
+    agent: str
+    profile: str
+    session: str
+    started: datetime
+    ended: datetime
+    duration_s: float
+    timeout_s: int
+    task_file: str
+    log_file: str
+    branches: dict[str, BranchResult]
+    egress_denied: list[DeniedEntry]
+    usage: Usage | None = None
+
+
+def run_dir_for(state_dir: Path, started: datetime) -> Path:
+    return state_dir / RUNS_DIR / started.astimezone(UTC).strftime(_STAMP)
+
+
+def substitute_task(args: list[str], task: str) -> list[str]:
+    """Headless args with `{task}` replaced — each stays exactly one argument."""
+    return [arg.replace("{task}", task) for arg in args]
+
+
+def status_for(exit_code: int | None, timed_out: bool) -> Status:
+    if timed_out:
+        return "timeout"
+    if exit_code is None:
+        return "interrupted"
+    return "ok" if exit_code == 0 else "failed"
+
+
+def _number(value: object, kind: type[int] | type[float]) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return kind(value)
+
+
+def parse_usage(log_text: str) -> Usage | None:
+    """Usage from claude's final `stream-json` result event, if the log has one."""
+    for line in reversed(log_text.splitlines()):
+        event = _json_object(line)
+        if event is None or event.get("type") != "result":
+            continue
+        tokens = event.get("usage")
+        tokens = tokens if isinstance(tokens, dict) else {}
+        return Usage(
+            cost_usd=_number(event.get("total_cost_usd"), float),
+            input_tokens=_number(tokens.get("input_tokens"), int),
+            output_tokens=_number(tokens.get("output_tokens"), int),
+            cache_read_input_tokens=_number(tokens.get("cache_read_input_tokens"), int),
+            cache_creation_input_tokens=_number(tokens.get("cache_creation_input_tokens"), int),
+            num_turns=_number(event.get("num_turns"), int),
+        )
+    return None
+
+
+def _json_object(line: str) -> dict | None:
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def clean(text: str) -> str:
+    """Text from the agent made safe for a terminal: no control characters."""
+    return _CONTROL_RE.sub("", text)
+
+
+def _tool_summary(block: dict) -> str:
+    tool_input = block.get("input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    detail = next(
+        (
+            str(tool_input[key])
+            for key in ("command", "file_path", "path", "pattern", "url", "description")
+            if key in tool_input
+        ),
+        "",
+    )
+    detail = " ".join(detail.split())
+    detail = detail if len(detail) <= 100 else detail[:97] + "..."
+    return f"→ {block.get('name', 'tool')}" + (f": {detail}" if detail else "")
+
+
+def render_log_line(line: str) -> list[str]:
+    """Readable lines for one log line: claude events summarised, other text as is."""
+    event = _json_object(line)
+    if event is None:
+        return [clean(line.rstrip("\n"))]
+    kind = event.get("type")
+    if kind == "assistant":
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        lines = []
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                lines += [clean(text) for text in block["text"].splitlines()]
+            elif block.get("type") == "tool_use":
+                lines.append(clean(_tool_summary(block)))
+        return lines
+    if kind == "result":
+        usage = parse_usage(line)
+        parts = [str(event.get("subtype", "done"))]
+        if usage and usage.num_turns is not None:
+            parts.append(f"{usage.num_turns} turns")
+        if usage and usage.cost_usd is not None:
+            parts.append(f"${usage.cost_usd:.2f}")
+        return [clean(f"[finished: {', '.join(parts)}]")]
+    return []
+
+
+def branch_results(cwd: Path, namespace: str, base: str) -> dict[str, BranchResult]:
+    """The session's exported branches in the host repo, with commits beyond `base`."""
+    out = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(cwd),
+            "for-each-ref",
+            "--format=%(objectname) %(refname:short)",
+            f"refs/heads/{namespace}/",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    results = {}
+    for line in out.stdout.splitlines() if out.returncode == 0 else []:
+        sha, _, branch = line.partition(" ")
+        count = subprocess.run(
+            ["git", "-C", str(cwd), "rev-list", "--count", f"{base}..{sha}"],
+            capture_output=True,
+            text=True,
+        )
+        commits = int(count.stdout.strip()) if count.returncode == 0 else 0
+        results[branch] = BranchResult(sha=sha, commits=commits)
+    return results
+
+
+def find_runs(state_root: Path, agent: str | None = None, session: str | None = None) -> list[Path]:
+    """Run dirs, oldest first; filtered by agent and session name when given."""
+    if not state_root.is_dir():
+        return []
+    agents = (
+        [state_root / agent] if agent else sorted(p for p in state_root.iterdir() if p.is_dir())
+    )
+    runs = []
+    for agent_dir in agents:
+        candidates = [agent_dir / RUNS_DIR] if session in (None, "default") else []
+        if session is None:
+            candidates += list(agent_dir.glob(f"*/{RUNS_DIR}"))
+        elif session != "default":
+            candidates.append(agent_dir / session / RUNS_DIR)
+        for runs_dir in candidates:
+            runs += [p for p in runs_dir.glob("*") if (p / TASK_FILE).exists()]
+    return sorted(runs, key=lambda p: p.name)
+
+
+def follow(
+    log_path: Path,
+    finished: Callable[[], bool],
+    out: TextIO,
+    *,
+    raw: bool = False,
+    poll_seconds: float = 0.5,
+) -> None:
+    """Print the log so far, then new lines as they arrive, until the run finishes."""
+    while not log_path.exists():
+        if finished():
+            return
+        time.sleep(poll_seconds)
+    with open(log_path, encoding="utf-8", errors="replace") as handle:
+        for line in _lines_until(handle, finished, poll_seconds):
+            for shown in [clean(line.rstrip("\n"))] if raw else render_log_line(line):
+                out.write(shown + "\n")
+            out.flush()
+
+
+def _lines_until(
+    handle: TextIO, finished: Callable[[], bool], poll_seconds: float
+) -> Iterator[str]:
+    partial = ""
+    while True:
+        chunk = handle.readline()
+        if chunk:
+            partial += chunk
+            if partial.endswith("\n"):
+                yield partial
+                partial = ""
+            continue
+        if finished():
+            # Drain what was written between the last read and the finish.
+            rest = partial + handle.read()
+            yield from rest.splitlines(keepends=True)
+            return
+        time.sleep(poll_seconds)
+
+
+def now() -> datetime:
+    return datetime.now(UTC)

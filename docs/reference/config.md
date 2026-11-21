@@ -42,6 +42,8 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `devices` | `list[str] \| null` | `null` | See AgentConfig.devices |
 | `passthrough_envs` | `list[PassthroughEnv] \| null` | `null` | See AgentConfig.passthrough_envs |
 | `prompt` | `str \| null` | `null` | See AgentConfig.prompt — optional custom prompt injected into the generated agent instructions. |
+| `resources` | `ResourcesConfig \| null` | `null` | Container resource limits for every run: `cpus` (`--cpus`), `memory` (`--memory`, e.g. `4g`), `pids` (`--pids-limit`). Unset means podman's defaults; fields override separately. |
+| `task_timeout` | `str \| null` | `null` | Time limit for `ap run --task` (`30s`, `45m`, `2h`; `0` for none). Default 60m; `--timeout` overrides it. |
 | `network` | `NetworkOverrides \| null` | `null` | Sandbox egress (see NetworkConfig). `mode` and `allow` override separately, so a profile can switch `mode` and keep the top-level `allow`. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
