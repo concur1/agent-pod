@@ -107,7 +107,8 @@ class TestRender:
 
     def test_terminal_control_characters_are_stripped(self):
         assert clean("\x1b]0;pwned\x07red\x1b[31m") == "]0;pwnedred[31m"
-        event = {"type": "assistant", "message": {"content": [{"type": "text", "text": "\x1b[2Jx"}]}}
+        content = [{"type": "text", "text": "\x1b[2Jx"}]
+        event = {"type": "assistant", "message": {"content": content}}
         assert render_log_line(json.dumps(event)) == ["[2Jx"]
 
 

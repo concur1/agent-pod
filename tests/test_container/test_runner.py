@@ -1523,9 +1523,7 @@ class TestRunAgentTask:
         assert "FILESYSTEM ACCESS" not in err.out  # the launch screen goes to stderr
 
     def test_timeout_exits_124(self, tmp_path, monkeypatch):
-        code, _, run_dir = self._run(
-            monkeypatch, tmp_path, lambda log: (124, True), task="t"
-        )
+        code, _, run_dir = self._run(monkeypatch, tmp_path, lambda log: (124, True), task="t")
         assert code == 124
         assert json.loads((run_dir / "result.json").read_text())["status"] == "timeout"
 
@@ -1578,9 +1576,7 @@ class TestRunTask:
 
     def test_output_goes_to_the_log(self, tmp_path):
         log = tmp_path / "output.log"
-        code, timed_out = _run_task(
-            ["sh", "-c", "echo out; echo err >&2; exit 3"], "inst", log, 0
-        )
+        code, timed_out = _run_task(["sh", "-c", "echo out; echo err >&2; exit 3"], "inst", log, 0)
         assert (code, timed_out) == (3, False)
         assert sorted(log.read_text().split()) == ["err", "out"]
 
