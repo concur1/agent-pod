@@ -13,7 +13,7 @@ Two files are read, and merged (project wins per key):
 
 | Scope | Path |
 |---|---|
-| Global | `~/.config/container-agents/.agent-pod.yaml` |
+| Global | `~/.agent-pod.yaml` |
 | Project | `./.agent-pod.yaml` in the working directory |
 
 Full precedence:

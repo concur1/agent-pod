@@ -18,21 +18,18 @@ from agent_pod.types import (
 
 logger = logging.getLogger(__name__)
 
-# User-level config files share one name everywhere: a per-user one under the
-# global state dir plus an optional per-project one in the working directory.
-# They are deep-merged (project wins) and then override the bundled agent
-# configs and CLI defaults.
+# User-level config files share one name everywhere: a per-user one in the home
+# dir plus an optional per-project one in the working directory. They are
+# deep-merged (project wins) and then override the bundled agent configs and
+# CLI defaults.
 CONFIG_NAME = ".agent-pod.yaml"
+
+_warned_legacy: set[Path] = set()
 
 
 def _config_dir() -> Path:
     """Return the bundled agent config directory (package data)."""
     return Path(__file__).resolve().parent / "agents"
-
-
-def _global_config_dir() -> Path:
-    """Return the directory holding the user's global agent-pod config."""
-    return Path.home() / STATE_DIR
 
 
 def _project_config_path() -> Path:
@@ -42,7 +39,32 @@ def _project_config_path() -> Path:
 
 def get_global_config_path() -> Path:
     """Return the user's global agent-pod config path."""
-    return _global_config_dir() / CONFIG_NAME
+    return Path.home() / CONFIG_NAME
+
+
+def _legacy_global_config_path() -> Path:
+    """Where the global config lived before it moved to the home dir."""
+    return Path.home() / STATE_DIR / CONFIG_NAME
+
+
+def _global_config_source() -> Path:
+    """The global config to read: the home-dir file, else (deprecated) the old one."""
+    current, legacy = get_global_config_path(), _legacy_global_config_path()
+    if not legacy.exists():
+        return current
+    if legacy not in _warned_legacy:
+        _warned_legacy.add(legacy)
+        if current.exists():
+            logger.warning("ignoring old global config %s; %s is used instead", legacy, current)
+        else:
+            logger.warning(
+                "the global config moved to %s; reading %s for now. Move it: mv %s %s",
+                current,
+                legacy,
+                legacy,
+                current,
+            )
+    return current if current.exists() else legacy
 
 
 def get_project_config_path() -> Path:
@@ -50,9 +72,14 @@ def get_project_config_path() -> Path:
     return _project_config_path()
 
 
+def _config_sources() -> list[Path]:
+    """Global then project config paths; one entry when run from the home dir."""
+    return list(dict.fromkeys([_global_config_source(), _project_config_path()]))
+
+
 def user_config_paths() -> list[Path]:
     """User config files that exist, global before project."""
-    return [p for p in (get_global_config_path(), get_project_config_path()) if p.exists()]
+    return [p for p in _config_sources() if p.exists()]
 
 
 def _load_user_config_file(path: Path) -> UserConfig | None:
@@ -87,7 +114,7 @@ def get_user_config() -> UserConfig:
         ValueError: If a user config file fails validation.
     """
     merged = UserConfig()
-    for path in (_global_config_dir() / CONFIG_NAME, _project_config_path()):
+    for path in _config_sources():
         config = _load_user_config_file(path)
         if config is None:
             continue
