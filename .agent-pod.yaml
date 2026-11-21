@@ -61,6 +61,7 @@ network:
     - api.scaleway.ai   # Scaleway Generative APIs
     - pypi.org          # uv: package index
     - files.pythonhosted.org  # uv: package downloads
+    - releases.astral.sh  # uv: managed Python downloads (.python-version)
 extra_packages:
 - uv
 - ty
