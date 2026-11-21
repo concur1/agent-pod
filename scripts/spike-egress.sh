@@ -63,14 +63,15 @@ threading.Timer(int(os.environ["TTL"]), lambda: os._exit(0)).start()
 def allowed(host):
     return "*" in allow or host in allow or any(a.startswith("*.") and host.endswith(a[1:]) for a in allow)
 def public_addr(host, port):
+    """(address, None) for a dialable public address, else (None, reason)."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError:
-        return None
-    if not infos or not all(ipaddress.ip_address(i[4][0]).is_global for i in infos):
-        return None
+    except OSError as e:
+        return None, "UNRESOLVED", f"cannot resolve {host} ({e})"
+    if not all(ipaddress.ip_address(i[4][0]).is_global for i in infos):
+        return None, "PRIVATE", f"{host} is not a public address"
     infos.sort(key=lambda i: i[0] != socket.AF_INET)
-    return infos[0][4]
+    return infos[0][4], None, None
 def log(verdict, target):
     with seen_lock:
         if (verdict, target) in seen or len(seen) > 1000:
@@ -90,10 +91,12 @@ class H(socketserver.StreamRequestHandler):
         if not allowed(host):
             log("BLOCK", line[1])
             return self.reply(f"403 Blocked by agent-pod: add {host} to network.allow in .agent-pod.yaml")
-        addr = public_addr(host, int(port)) if port.isdigit() else None
+        if not port.isdigit():
+            return self.reply("400 Bad port")
+        addr, verdict, reason = public_addr(host, int(port))
         if addr is None:
-            log("PRIVATE", line[1])
-            return self.reply(f"403 Blocked by agent-pod: {host} is not a public address")
+            log(verdict, line[1])
+            return self.reply(f"403 Blocked by agent-pod: {reason}")
         log("ALLOW", line[1])
         try:
             up = socket.create_connection(addr[:2], timeout=10)
@@ -132,9 +135,42 @@ CONNECT_PY='import socket, sys; socket.create_connection((sys.argv[1], int(sys.a
 run_internal() { podman run --rm --label "$LABEL" --network "$NET" "$IMAGE" "$@"; }
 run_default() { podman run --rm --label "$LABEL" --network podman "$IMAGE" "$@"; }
 
+# DNS setups to try for the dual-homed proxy, first that resolves external names
+# wins. It needn't resolve container names: the agent reaches it by static IP.
+DNS_VARIANTS=(
+  "default (no --dns)|"
+  "pasta forwarder (--dns 169.254.1.1)|--dns 169.254.1.1"
+  "default network's gateway (--dns 10.88.0.1)|--dns 10.88.0.1"
+  "public resolver (--dns 1.1.1.1)|--dns 1.1.1.1"
+)
+PROXY_DNS=()
+
+pick_proxy_dns() {
+  echo "== 3a. DNS for the dual-homed proxy"
+  local variant label args conf
+  conf=$(podman run --rm --label "$LABEL" --network "$NET" --network podman "$IMAGE" cat /etc/resolv.conf 2>&1)
+  result INFO "default resolv.conf: $(grep -v '^#' <<<"$conf" | tr '\n' ';')"
+  for variant in "${DNS_VARIANTS[@]}"; do
+    label=${variant%%|*}
+    read -ra args <<<"${variant#*|}"
+    if podman run --rm --label "$LABEL" --network "$NET" --network podman "${args[@]}" \
+      "$IMAGE" python -c "$RESOLVE_PY" "$ALLOWED" >/dev/null 2>&1; then
+      result INFO "resolves external names: $label"
+      [ -z "${chosen:-}" ] && PROXY_DNS=("${args[@]}") && chosen=$label
+    else
+      result INFO "no external resolution: $label"
+    fi
+  done
+  if [ -n "${chosen:-}" ]; then
+    result PASS "proxy DNS: using $chosen"
+  else
+    result FAIL "proxy DNS: no variant resolves external names"
+  fi
+}
+
 start_proxy() { # start_proxy ALLOW
   podman run -d --rm --label "$LABEL" --name "$PROXY" \
-    --network "$NET:ip=$PROXY_IP" --network podman \
+    --network "$NET:ip=$PROXY_IP" --network podman "${PROXY_DNS[@]}" \
     -e ALLOW="$1" -e BIND="$PROXY_IP" -e TTL="$TTL" \
     "$IMAGE" python -c "$PROXY_PY" >/dev/null || {
     echo "could not start a container on both networks"
@@ -172,6 +208,7 @@ if [ "${1:-}" = "--discover" ]; then
   }
   target=$2
   shift 3
+  pick_proxy_dns
   start_proxy '*'
   proxy="http://$PROXY_IP:3128"
   echo "== running $target $* behind a log-all proxy"
@@ -180,7 +217,7 @@ if [ "${1:-}" = "--discover" ]; then
     -e HTTPS_PROXY="$proxy" -e HTTP_PROXY="$proxy" -e https_proxy="$proxy" -e http_proxy="$proxy" \
     --entrypoint "$1" "$target" "${@:2}"
   echo "== hosts contacted (verdict target)"
-  podman logs "$PROXY" 2>/dev/null | grep -E '^(ALLOW|BLOCK|PRIVATE) ' | sort
+  podman logs "$PROXY" 2>/dev/null | grep -E '^(ALLOW|BLOCK|PRIVATE|UNRESOLVED) ' | sort
   exit 0
 fi
 
@@ -193,6 +230,7 @@ expect_fail "internal: direct HTTPS by name fails ($ALLOWED)" \
 expect_fail "internal: external DNS lookup fails" \
   run_internal python -c "$RESOLVE_PY" "$ALLOWED"
 
+pick_proxy_dns
 echo "== 2-3. dual-homed proxy: reachable from internal only, and can reach out"
 # Allowlisted on purpose: the proxy must still refuse them as non-public (check 4).
 start_proxy "$ALLOWED,host.containers.internal,169.254.169.254,$GATEWAY"
@@ -225,13 +263,13 @@ fi
 result INFO "client saw: $blocked_out"
 for target in host.containers.internal:22 169.254.169.254:80 "$GATEWAY:53"; do
   out=$(run_internal python -c "$FETCH_PY" "https://$target" "$proxy")
-  if grep -q "not a public address" <<<"$out"; then
+  if grep -qE "not a public address|cannot resolve" <<<"$out"; then
     result PASS "internal via proxy: non-public $target refused even though allowlisted"
   else
     result FAIL "internal via proxy: non-public $target refused even though allowlisted ($out)"
   fi
 done
-result INFO "proxy log: $(podman logs "$PROXY" 2>/dev/null | grep -E '^(ALLOW|BLOCK|PRIVATE) ' | tr '\n' ' ')"
+result INFO "proxy log: $(podman logs "$PROXY" 2>/dev/null | grep -E '^(ALLOW|BLOCK|PRIVATE|UNRESOLVED) ' | tr '\n' ' ')"
 
 echo "== 5. internal network can't reach the gateway / host directly"
 probe='
