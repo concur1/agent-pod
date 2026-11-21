@@ -16,9 +16,9 @@ from agent_pod.container.runner import (
     SANDBOX_NETWORK,
     SECRET_ENV_RE,
     Mount,
-    _ephemeral_env,
     resolve_run,
 )
+from agent_pod.container.session_repo import entrypoint_env
 from agent_pod.types import FileMount, ProfileConfig
 
 _RED = "\033[31m"
@@ -41,6 +41,7 @@ class Plan:
     session: str
     mounts: list[Mount]
     envs: list[EnvVar]
+    export_namespace: str | None = None
 
 
 def _display(path: Path | None) -> str:
@@ -93,13 +94,14 @@ def build_plan(
     if resolved.ephemeral_repo is not None:
         envs = [
             EnvVar(name=key, forwarded=False, internal=True)
-            for key in _ephemeral_env(resolved.ephemeral_repo)
+            for key in entrypoint_env(resolved.ephemeral_repo)
         ] + envs
     return Plan(
         agent=agent,
         session=session,
         mounts=resolved.mounts,
         envs=envs,
+        export_namespace=resolved.ephemeral_repo.namespace if resolved.ephemeral_repo else None,
     )
 
 
@@ -164,6 +166,17 @@ def render_plan(plan: Plan, *, color: bool = True) -> str:
         if env.description:
             line += f"  · {env.description}"
         lines.append(line)
+
+    if plan.export_namespace:
+        lines.extend(
+            [
+                "",
+                "GIT EXPORT",
+                "─" * width,
+                f"  Branches {plan.export_namespace}/* are copied into your repo as they change,",
+                "  by an agent-less sidecar with no network (validated, fsck'd bundles).",
+            ]
+        )
 
     lines.extend(_render_security(width))
     return "\n".join(lines)

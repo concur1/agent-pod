@@ -13,6 +13,7 @@ from agent_pod.config import (
     get_user_config,
 )
 from agent_pod.container import run_agent
+from agent_pod.container.session_repo import sidecar_name
 from agent_pod.log import configure_logging
 from agent_pod.types import (
     DEFAULT_PROFILE,
@@ -400,9 +401,12 @@ def _remove_session(agent: str, session: str, config: AgentConfig) -> None:
         )
         raise SystemExit(2)
     subprocess.run(["podman", "rm", "-f", get_instance_name(config, session)], capture_output=True)
-    # The session's own git history is in the host repo's .git (the container's
-    # worktree metadata is pruned when the container exits); nothing repo-side
-    # to clean here beyond state.
+    subprocess.run(
+        ["podman", "rm", "-f", sidecar_name(get_instance_name(config, session))],
+        capture_output=True,
+    )
+    # The session repo lives in the state dir; branches already exported stay in
+    # the host repo.
     state_dir = _state_dir() / agent
     if session == "default":
         if state_dir.exists():

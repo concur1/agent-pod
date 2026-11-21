@@ -222,13 +222,16 @@ class TestGenerateRuntimeDockerfile:
         assert 'ENTRYPOINT ["/usr/local/bin/agent-pod-entrypoint"]' in df
         assert "WORKDIR /sandbox" in df
         assert "git config --global user.name" in df
-        # The ephemeral entrypoint forks the session worktree into AP_WORKTREE,
-        # a per-session subfolder of /sandbox so concurrent sessions don't clash.
-        assert 'worktree add -b "$AP_BRANCH" "$AP_WORKTREE" "$AP_BASE"' in df
-        # A resumed run (or one following a crashed same-session run) re-checks
-        # the branch out with --force, which clears a stale registration at the
-        # same per-session path.
-        assert 'worktree add --force "$AP_WORKTREE" "$AP_BRANCH"' in df
+        # The ephemeral entrypoint works in the session's own repo, borrowing the
+        # read-only host objects, and forks the branch into AP_WORKTREE, a
+        # per-session subfolder of /sandbox so concurrent sessions don't clash.
+        assert "echo /host.git/objects > /repo.git/objects/info/alternates" in df
+        assert 'worktree add -q -b "$AP_BRANCH" "$AP_WORKTREE" "$AP_BASE"' in df
+        # A resumed run re-checks the branch out with --force.
+        assert 'worktree add -q --force "$AP_WORKTREE" "$AP_BRANCH"' in df
+        # The export sidecar script ships in the same image.
+        assert "/usr/local/bin/agent-pod-export" in df
+        assert "/repo/.git" not in df
         # The environment is NOT in the Dockerfile: no nix tool RUNs, no apt,
         # no /opt staging. The flake's image is the source of truth.
         assert "nix --extra-experimental-features" not in df

@@ -1,23 +1,26 @@
 ---
 name: ephemeral-git-workflow
-description: Committing delivery to the host in ephemeral mode, where the sandbox owns a private worktree on the agent/<profile>/<session> branch. Only relevant when ephemeral mode is active.
+description: Committing delivery to the host in ephemeral mode, where the sandbox owns a private session repo and its agent/<profile>/<session>/* branches. Only relevant when ephemeral mode is active.
 ---
 
 # Ephemeral Git Workflow
 
 This skill applies **only in ephemeral mode** — when the host repo's `.git` is
-mounted at `/repo/.git` and `/sandbox` is a private per-session worktree of it,
-checked out on `agent/<profile>/<session>` (e.g. `agent/default/crisp-lamp`),
+mounted **read-only** at `/host.git`, your session's own repo is at
+`/repo.git`, and `/sandbox` is a private per-session worktree of it, checked
+out on `agent/<profile>/<session>/main` (e.g. `agent/default/crisp-lamp/main`),
 created by the entrypoint when you start. If you are working directly in the
 host's tree (ephemeral off), none of this applies — edit and commit as you
 normally would.
 
 ## Commits are the only way your work reaches the host
 
-Your changes leave the sandbox only as commits on `agent/<profile>/<session>`,
-which the host reviews and integrates after the session ends. Uncommitted edits
-exist only inside this container and are destroyed when it exits — never treat
-the working tree as a source of truth. Committing is therefore **mandatory**:
+Every branch under your session's namespace, `agent/<profile>/<session>/*`, is
+copied into the host repo within seconds of each commit, where the user can
+review it while you keep working. Nothing else leaves the sandbox: other
+branches, tags, and uncommitted edits stay here, and uncommitted edits are
+destroyed when the container exits — never treat the working tree as a source
+of truth. Committing is therefore **mandatory**:
 
 - Do not ask "want me to commit?" — commit when a change is complete; one task per commit.
 - Never call a task done with uncommitted files in the tree: if it isn't committed, the user has not received it.
@@ -30,22 +33,35 @@ the working tree as a source of truth. Committing is therefore **mandatory**:
    git add <files>
    git commit -m "<message>"
    ```
-2. Done — keep the branch checked out and the tree clean for the host to
-   review. Do not merge or rebase onto `main`.
+2. Done — keep the tree clean for the host to review. Do not merge into
+   `main`.
+
+## Stacked branches
+
+To split work into separately reviewable pieces (e.g. stacked PRs), create more
+branches **inside your namespace** — anything outside it is never exported:
+
+```
+git switch -c agent/<profile>/<session>/<name>   # e.g. .../crisp-lamp/part-2
+```
+
+Stack each piece on the previous one. A branch with no commits beyond the
+session's starting point is not exported. Deleting a namespace branch removes
+it from the host too.
 
 ## Rules
 
 - **Do not push** — there is no SSH/token access in the container; the host
-  reviews the `agent/<profile>/<session>` branch.
-- **Do not check out `main`/`master`** — stay on your `agent/<profile>/<session>`
-  branch.
+  picks your branches up itself.
+- **Do not check out `main`/`master`**, and keep every branch you create under
+  `agent/<profile>/<session>/`.
 - Work on one task per commit.
 - **Git identity is preset** (seeded from the host), so `git commit` works as
   is. Do not run `git config --global`: `/root/.gitconfig` is bind-mounted and
   cannot be rewritten in place ("Device or resource busy"). Use repository-local
   `git config` or environment variables if you truly need other settings.
-- To inspect the host repo from inside the worktree, point git at the mounted
-  dir: `git --git-dir=/repo/.git`.
+- The host repo is the `host` remote (read-only). To catch up with the host's
+  latest `main`: `git fetch host main` then `git rebase host/main`.
 
 ## Quick Reference
 
@@ -56,3 +72,5 @@ the working tree as a source of truth. Committing is therefore **mandatory**:
 | Stage | `git add <files>` |
 | Commit | `git commit -m "<message>"` |
 | Diff | `git diff` |
+| New stacked branch | `git switch -c agent/<profile>/<session>/<name>` |
+| Host's main | `git fetch host main && git log host/main` |

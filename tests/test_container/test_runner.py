@@ -1,7 +1,6 @@
 """Tests for container runner module."""
 
 import os
-import shutil
 import signal
 import subprocess
 from unittest.mock import MagicMock, patch
@@ -1008,10 +1007,9 @@ class TestRunAgentRefusesLiveSession:
 
 
 class TestRunAgentEphemeral:
-    """With ephemeral on in a git repo, run_agent mounts the repo's .git so the
-    container can create its own per-session worktree on agent/<profile>/<session>.
-    Only committed files reach the host; worktree metadata the container wrote into
-    .git is pruned on exit, while the session branch stays for review."""
+    """With ephemeral on in a git repo, run_agent mounts the repo's .git read-only
+    and gives the container its own session repo, whose agent/<profile>/<session>/*
+    branches an agent-less sidecar exports back to the host."""
 
     def _make_repo(self, tmp_path):
         repo = tmp_path / "repo"
@@ -1039,14 +1037,18 @@ class TestRunAgentEphemeral:
             run_agent("pi", ["hello"], ephemeral=True, session="crisp-lamp", profile="fixes")
 
         args = captured["args"]
-        # The repo's .git is mounted read-write (the container owns the worktree),
-        # not the host working tree.
-        assert any(a == f"{repo / '.git'}:/repo/.git:rw,z" for a in args)
+        # The host .git is read-only; the session's own repo is the writable one.
+        # The host working tree is not mounted at all.
+        assert f"{repo / '.git'}:/host.git:ro,z" in args
+        assert not any(a.startswith(f"{repo / '.git'}:") and a.endswith(":rw,z") for a in args)
+        session_repo = [a for a in args if a.endswith(":/repo.git:rw,z")]
+        assert len(session_repo) == 1
+        assert session_repo[0].startswith(str(tmp_path / "state"))
         assert not any(a.startswith(f"{repo}:") for a in args)
-        # The image entrypoint gets the branch/base/gitdir/worktree it needs.
+        # The image entrypoint gets the branch/namespace/base/worktree it needs.
         envs = {args[i + 1] for i, a in enumerate(args) if a == "-e"}
-        assert "AP_REPO_GIT=/repo/.git" in envs
-        assert "AP_BRANCH=agent/fixes/crisp-lamp" in envs
+        assert "AP_BRANCH=agent/fixes/crisp-lamp/main" in envs
+        assert "AP_NAMESPACE=agent/fixes/crisp-lamp" in envs
         # The worktree lives in a per-session subfolder of /sandbox named after
         # the instance, so concurrent sessions on one repo never collide on a
         # single shared path.
@@ -1060,37 +1062,38 @@ class TestRunAgentEphemeral:
         ).stdout.strip()
         assert f"AP_BASE={head}" in envs
 
-    def test_removes_worktree_metadata_on_exit(self, tmp_path, monkeypatch):
-        """On exit the host drops this session's own worktree registration
-        (whose gitdir points at the container-only /sandbox/<instance> path)
-        with a targeted remove, not a blanket prune, so a live session's
-        worktree is never yanked out from under it."""
-        repo = self._make_repo(tmp_path)
+    def test_session_repo_keyed_by_host_repo(self, tmp_path, monkeypatch):
+        """One explicit session name used in two repos gets two session repos."""
         _patch_prereqs(monkeypatch, tmp_path, patch_subprocess=False)
-        calls = []
-        real_run = subprocess.run
+        paths = []
+        for name in ("one", "two"):
+            (tmp_path / name).mkdir()
+            repo = self._make_repo(tmp_path / name)
+            captured = _capture_run(monkeypatch)
+            monkeypatch.chdir(repo)
+            with pytest.raises(SystemExit):
+                run_agent("pi", [], ephemeral=True, session="dev")
+            paths += [a for a in captured["args"] if a.endswith(":/repo.git:rw,z")]
+        assert len(set(paths)) == 2
 
-        def fake_run(cmd, **kw):
-            calls.append(cmd)
-            return real_run(cmd, **kw)
-
-        monkeypatch.setattr("agent_pod.container.runner.subprocess.run", fake_run)
+    def test_legacy_branch_blocks_launch(self, tmp_path, monkeypatch, capsys):
+        """A pre-namespace agent/<profile>/<session> branch can't coexist with
+        agent/<profile>/<session>/*, so launch stops with a fix-it message."""
+        repo = self._make_repo(tmp_path)
+        subprocess.run(["git", "-C", str(repo), "switch", "-qc", "agent/fixes/dev"], check=True)
+        (repo / "f.txt").write_text("work\n")
+        subprocess.run(["git", "-C", str(repo), "commit", "-qam", "work"], check=True)
+        subprocess.run(["git", "-C", str(repo), "switch", "-q", "main"], check=True)
+        _patch_prereqs(monkeypatch, tmp_path, patch_subprocess=False)
+        captured = _capture_run(monkeypatch)
         monkeypatch.chdir(repo)
-        with pytest.raises(SystemExit):
-            run_agent("pi", [], ephemeral=True)
 
-        remove = [
-            "git",
-            "-C",
-            str(repo),
-            "worktree",
-            "remove",
-            "--force",
-            "/sandbox/pi-sandbox-instance",
-        ]
-        assert remove in calls
-        # No blanket prune that could sweep up another session's live worktree.
-        assert ["git", "-C", str(repo), "worktree", "prune"] not in calls
+        with pytest.raises(SystemExit) as excinfo:
+            run_agent("pi", [], ephemeral=True, session="dev", profile="fixes")
+
+        assert excinfo.value.code == 2
+        assert "args" not in captured
+        assert "git branch -m agent/fixes/dev" in capsys.readouterr().err
 
     def test_empty_repo_falls_back_to_direct_mount(self, tmp_path, monkeypatch):
         """A git repo with no commits yet has no HEAD to fork from, so the
@@ -1109,7 +1112,7 @@ class TestRunAgentEphemeral:
 
         args = captured["args"]
         assert any(a == f"{repo}:/sandbox:rw,z" for a in args)
-        assert not any(a.endswith(":/repo/.git:rw,z") for a in args)
+        assert not any(a.endswith((":/host.git:ro,z", ":/repo.git:rw,z")) for a in args)
         envs = {args[i + 1] for i, a in enumerate(args) if a == "-e"}
         assert not any(e.startswith("AP_BRANCH=") for e in envs)
 
@@ -1198,25 +1201,10 @@ class TestPruneSessionBranch:
         repo = self._make_repo(tmp_path)
         assert prune_matching_branch(repo, "agent/default/ghost") is False
 
-    def test_prunes_branch_with_dead_worktree_registration(self, tmp_path):
-        """A crashed session's stale worktree registration (path gone) blocks
-        `branch -D`; the tidy clears it and still prunes the no-op branch."""
-        repo = self._make_repo(tmp_path)
-        dead = tmp_path / "instance-ghost"
-        subprocess.run(
-            ["git", "-C", str(repo), "worktree", "add", "-b", "agent/default/ghost", str(dead)],
-            check=True,
-            capture_output=True,
-        )
-        shutil.rmtree(dead)  # container is gone; only its registration remains
-
-        assert prune_matching_branch(repo, "agent/default/ghost") is True
-        assert "agent/default/ghost" not in self._branches(repo)
-
     def test_run_agent_prunes_noop_branch_on_exit(self, tmp_path, monkeypatch):
-        """Closing a session that left the branch at main (no commits) drops it."""
+        """Closing a session whose exported branch adds nothing to main drops it."""
         repo = self._make_repo(tmp_path)
-        subprocess.run(["git", "-C", str(repo), "branch", "agent/fixes/crisp-lamp"])
+        subprocess.run(["git", "-C", str(repo), "branch", "agent/fixes/crisp-lamp/main"])
         _patch_prereqs(monkeypatch, tmp_path, patch_subprocess=False)
         # The launch sweep would prune this branch too; pin this test to the
         # close-path prune it's named after.
@@ -1227,12 +1215,12 @@ class TestPruneSessionBranch:
         with pytest.raises(SystemExit):
             run_agent("pi", [], ephemeral=True, session="crisp-lamp", profile="fixes")
 
-        assert "agent/fixes/crisp-lamp" not in self._branches(repo)
+        assert "agent/fixes/crisp-lamp/main" not in self._branches(repo)
 
     def test_run_agent_keeps_branch_with_commits_on_exit(self, tmp_path, monkeypatch):
         """Closing a session with unique commits leaves its branch for review."""
         repo = self._make_repo(tmp_path)
-        subprocess.run(["git", "-C", str(repo), "switch", "-c", "agent/fixes/crisp-lamp"])
+        subprocess.run(["git", "-C", str(repo), "switch", "-c", "agent/fixes/crisp-lamp/main"])
         (repo / "f.txt").write_text("work\n")
         subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
         subprocess.run(
@@ -1246,7 +1234,7 @@ class TestPruneSessionBranch:
         with pytest.raises(SystemExit):
             run_agent("pi", [], ephemeral=True, session="crisp-lamp", profile="fixes")
 
-        assert "agent/fixes/crisp-lamp" in self._branches(repo)
+        assert "agent/fixes/crisp-lamp/main" in self._branches(repo)
 
     def test_tidy_removes_noop_branches_keeps_work(self, tmp_path):
         repo = self._make_repo(tmp_path)
@@ -1267,7 +1255,7 @@ class TestPruneSessionBranch:
             assert name not in branches
 
     def test_tidy_skips_checked_out_branch(self, tmp_path):
-        """A live session's branch is checked out in a worktree and survives."""
+        """A branch checked out in a host worktree survives the sweep."""
         repo = self._make_repo(tmp_path)
         live = tmp_path / "live-wt"
         subprocess.run(

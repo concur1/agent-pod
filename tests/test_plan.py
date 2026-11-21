@@ -134,9 +134,14 @@ class TestBuildPlan:
             session="crisp-lamp",
             profile="fixes",
         )
-        by_kind = {m.kind: m for m in plan.mounts}
-        assert by_kind["repo"].host_path == repo / ".git"
-        assert by_kind["repo"].container_path == "/repo/.git"
+        repo_mounts = {m.container_path: m for m in plan.mounts if m.kind == "repo"}
+        # The host .git is only ever read; commits go to the session's own repo.
+        assert repo_mounts["/host.git"].host_path == repo / ".git"
+        assert repo_mounts["/host.git"].mode == "ro"
+        assert repo_mounts["/repo.git"].mode == "rw"
+        assert repo_mounts["/repo.git"].host_path.name == "repo.git"
+        assert set(repo_mounts) == {"/host.git", "/repo.git"}
+        assert plan.export_namespace == "agent/fixes/crisp-lamp"
         # Ephemeral git runs add the ephemeral git-workflow skill alongside the
         # always-mounted config skill, and point the generated instructions at it.
         skills = [m for m in plan.mounts if m.kind == "skill"]
@@ -150,9 +155,11 @@ class TestBuildPlan:
         assert "ephemeral-git-workflow" in content
         assert "rest of this file" in content
         internal = {e.name: e for e in plan.envs if e.internal}
-        assert set(internal) == {"AP_BRANCH", "AP_BASE", "AP_REPO_GIT", "AP_WORKTREE"}
+        assert set(internal) == {"AP_BRANCH", "AP_NAMESPACE", "AP_BASE", "AP_WORKTREE"}
         # Values never appear in the plan; the entrypoint gets them via podman -e.
-        env_section = render_plan(plan, color=False).split("ENVIRONMENT VARIABLES")[1]
+        rendered = render_plan(plan, color=False)
+        env_section = rendered.split("ENVIRONMENT VARIABLES")[1].split("GIT EXPORT")[0]
+        assert "Branches agent/fixes/crisp-lamp/* are copied" in rendered
         assert "AP_BRANCH" in env_section and "agent/fixes/crisp-lamp" not in env_section
 
     def test_ephemeral_falls_back_without_git(self, isolated):

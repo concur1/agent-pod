@@ -14,6 +14,22 @@ from pathlib import Path
 from agent_pod.config import get_effective_agent_config
 from agent_pod.container.builder import build_image
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
+from agent_pod.container.session_repo import (
+    HOST_GITDIR_CONTAINER,
+    SESSION_REPO_CONTAINER,
+    EphemeralRepo,
+    ExportWatcher,
+    SessionRecord,
+    audit_host_git,
+    entrypoint_env,
+    finish_session,
+    legacy_branch_exists,
+    prepare_session,
+    recover_orphan_sessions,
+    session_dir_for,
+    sidecar_name,
+    start_sidecar,
+)
 from agent_pod.skills import load_skill
 from agent_pod.types import (
     SHARED_STATE_DIR,
@@ -48,9 +64,6 @@ BASE_STATE_DIR = Path.home() / STATE_DIR
 # Container paths shared by every agent (not per-agent configurable).
 GITCONFIG_CONTAINER = "/root/.gitconfig"
 CONTEXTS_CONTAINER_DIR = "/root/.config/agent/contexts"
-# In ephemeral git runs the host repo's .git is mounted here so the container
-# can create its own per-session worktree on it (AP_REPO_GIT for the entrypoint).
-EPHEMERAL_GITDIR_CONTAINER = "/repo/.git"
 
 # opencode writes a $schema-only skeleton (possibly with trailing comma) as its
 # default; treat as empty so seeding replaces it with the host config.
@@ -75,23 +88,6 @@ class Mount:
     tmpfs: bool = False
     description: str | None = None
     shared: bool = False
-
-
-@dataclass(frozen=True)
-class EphemeralRepo:
-    """How an ephemeral git run exposes the repo to the container.
-
-    The host's `.git` is mounted read-write and the container creates its own
-    per-session worktree in a subfolder of /sandbox, so only committed files
-    ever reach the host. None means the working tree is mounted directly at
-    /sandbox instead.
-    """
-
-    gitdir: Path  # host .git, mounted at gitdir_container (AP_REPO_GIT)
-    branch: str  # agent/<profile>/<session> (AP_BRANCH)
-    base: str  # host HEAD commit the worktree forks from (AP_BASE)
-    worktree: str  # container path the worktree is checked out at (AP_WORKTREE)
-    gitdir_container: str = EPHEMERAL_GITDIR_CONTAINER
 
 
 # Network + kernel-capability posture granted to the sandbox container. The
@@ -209,32 +205,6 @@ def _mainline_branch(cwd: Path) -> str | None:
     return None
 
 
-def _dead_worktree_paths(cwd: Path, branch: str) -> list[str]:
-    """Worktree paths still registered to `branch` whose path no longer exists.
-
-    A crashed session leaves its worktree registration pointing at a container-only
-    `/sandbox/<instance>` path that doesn't exist on the host; that registration
-    makes `git branch -D` refuse to delete the branch. Only paths that are actually
-    gone are returned, so a live session's real worktree path is never touched.
-    """
-    result = subprocess.run(
-        ["git", "-C", str(cwd), "worktree", "list", "--porcelain"],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        return []
-    target = f"refs/heads/{branch}"
-    paths: list[str] = []
-    path: str | None = None
-    for line in result.stdout.splitlines():
-        if line.startswith("worktree "):
-            path = line[len("worktree ") :]
-        elif line == f"branch {target}" and path is not None and not Path(path).exists():
-            paths.append(path)
-    return paths
-
-
 def _delete_noop_branch(cwd: Path, branch: str, mainline: str) -> bool:
     """Delete `branch` when its tip is an ancestor of `mainline`; True if deleted."""
     try:
@@ -250,21 +220,7 @@ def _delete_noop_branch(cwd: Path, branch: str, mainline: str) -> bool:
     deleted = subprocess.run(
         ["git", "-C", str(cwd), "branch", "-D", branch], capture_output=True, text=True
     )
-    if deleted.returncode == 0:
-        return True
-    # A dead worktree registration is the only thing still refusing the delete;
-    # clear it (host paths that actually exist — live sessions — are skipped) and
-    # retry once.
-    for path in _dead_worktree_paths(cwd, branch):
-        subprocess.run(
-            ["git", "-C", str(cwd), "worktree", "remove", "--force", path],
-            capture_output=True,
-            text=True,
-        )
-    retried = subprocess.run(
-        ["git", "-C", str(cwd), "branch", "-D", branch], capture_output=True, text=True
-    )
-    return retried.returncode == 0
+    return deleted.returncode == 0
 
 
 def prune_matching_branch(cwd: Path, branch: str) -> bool:
@@ -283,9 +239,10 @@ def prune_matching_branch(cwd: Path, branch: str) -> bool:
 def tidy_noop_branches(cwd: Path) -> int:
     """Prune leftover `agent/*` branches that add nothing to the mainline.
 
-    Sweeps what a crashed or legacy session never pruned on close. Live sessions
-    are untouched: their branch is checked out in a worktree, so `branch -D`
-    refuses it. Returns the number of branches deleted.
+    Sweeps what a crashed or legacy session never pruned on close. A branch
+    checked out in a host worktree is untouched (`branch -D` refuses it); a live
+    session's exported copy may go, but its sidecar re-exports any new work.
+    Returns the number of branches deleted.
     """
     mainline = _mainline_branch(cwd)
     if mainline is None:
@@ -323,31 +280,28 @@ def _git_head_commit(cwd: Path) -> str | None:
 
 
 def repo_workspace(
-    *, ephemeral: bool, cwd: Path, branch: str, worktree: str
+    *, ephemeral: bool, cwd: Path, state_dir: Path, namespace: str, worktree: str
 ) -> EphemeralRepo | None:
     """The ephemeral git exposure for this run, if any.
 
-    Ephemeral mode mounts `.git` so the container creates its own per-session
-    worktree on `branch` at `worktree` (a subfolder of /sandbox), forked from
-    the current host HEAD. Falls back to the direct /sandbox mount when
-    `ephemeral` is off, cwd isn't a git repo, or the repo has no commits yet.
+    Ephemeral mode mounts `.git` read-only and gives the container its own
+    session repo (under `state_dir`), whose `<namespace>/main` branch is checked
+    out at `worktree` (a subfolder of /sandbox), forked from the current host
+    HEAD. Falls back to the direct /sandbox mount when `ephemeral` is off, cwd
+    isn't a git repo, or the repo has no commits yet.
     """
     if not ephemeral or not (cwd / ".git").is_dir():
         return None
     base = _git_head_commit(cwd)
     if base is None:
         return None
-    return EphemeralRepo(gitdir=cwd / ".git", branch=branch, base=base, worktree=worktree)
-
-
-def _ephemeral_env(repo: EphemeralRepo) -> dict[str, str]:
-    """The AP_* env vars the image entrypoint reads to set up the worktree."""
-    return {
-        "AP_BRANCH": repo.branch,
-        "AP_BASE": repo.base,
-        "AP_REPO_GIT": repo.gitdir_container,
-        "AP_WORKTREE": repo.worktree,
-    }
+    return EphemeralRepo(
+        host_gitdir=cwd / ".git",
+        session_dir=session_dir_for(state_dir, cwd),
+        namespace=namespace,
+        base=base,
+        worktree=worktree,
+    )
 
 
 def agent_state_dir(agent_name: str, session: str) -> Path:
@@ -496,15 +450,25 @@ def build_mounts(
     ]
 
     if ephemeral_repo is not None:
-        # The container owns the worktree: mount just .git so it can create its
-        # own per-session worktree on it; uncommitted work never leaves the pod.
+        # The host .git is only read; commits land in the session's own repo and
+        # reach the host via the export sidecar. Uncommitted work never leaves.
         mounts.append(
             Mount(
-                host_path=ephemeral_repo.gitdir,
-                container_path=ephemeral_repo.gitdir_container,
-                mode="rw",
+                host_path=ephemeral_repo.host_gitdir,
+                container_path=HOST_GITDIR_CONTAINER,
+                mode="ro",
                 kind="repo",
                 description="Your repository (.git)",
+            )
+        )
+        mounts.append(
+            Mount(
+                host_path=ephemeral_repo.session_repo,
+                container_path=SESSION_REPO_CONTAINER,
+                mode="rw",
+                kind="repo",
+                description=f"Session repo; {ephemeral_repo.namespace}/* branches are exported "
+                "to the host",
             )
         )
     else:
@@ -804,7 +768,8 @@ def resolve_run(
     ephemeral_repo = repo_workspace(
         ephemeral=ephemeral,
         cwd=cwd,
-        branch=f"agent/{profile}/{session}",
+        state_dir=host_dir,
+        namespace=f"agent/{profile}/{session}",
         worktree=f"/sandbox/{get_instance_name(config, session)}",
     )
     mounts = build_mounts(
@@ -936,12 +901,14 @@ def run_agent(
         logger.warning("settings file not found, falling back to default seed: %s", settings_file)
         settings_file = None
 
+    cwd = Path.cwd()
+    # Work from sessions of this repo whose `ap` died before importing it.
+    recover_orphan_sessions(cwd, BASE_STATE_DIR)
     cleanup_stale_container(instance_name)
 
     # Leftover agent branches from crashed or legacy sessions accumulate; sweep
-    # no-op ones before launching. Live sessions' branches are checked out and
-    # can't be deleted, so this never disturbs an active session.
-    tidy_noop_branches(Path.cwd())
+    # no-op ones before launching.
+    tidy_noop_branches(cwd)
 
     build_image(agent_name, config, settings_file)
 
@@ -951,7 +918,7 @@ def run_agent(
         agent_name=agent_name,
         session=session,
         profile=profile,
-        cwd=Path.cwd(),
+        cwd=cwd,
         user_cfg=user_cfg,
         context_files=context_files,
         ephemeral=ephemeral,
@@ -960,7 +927,15 @@ def run_agent(
     )
     config = resolved.config
     ephemeral_repo = resolved.ephemeral_repo
-    internal_env = _ephemeral_env(ephemeral_repo) if ephemeral_repo is not None else {}
+    internal_env = entrypoint_env(ephemeral_repo) if ephemeral_repo is not None else {}
+    if ephemeral_repo is not None and legacy_branch_exists(cwd, ephemeral_repo.namespace):
+        print(
+            f"Error: branch '{ephemeral_repo.namespace}' (from an older agent-pod) blocks this "
+            f"session's '{ephemeral_repo.namespace}/*' branches. Merge or rename it first, e.g. "
+            f"`git branch -m {ephemeral_repo.namespace} {ephemeral_repo.namespace}-old`.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     mounts = resolved.mounts
 
     # Launch screen: the same truthful preview `ap plan` renders, built from the
@@ -978,6 +953,7 @@ def run_agent(
         session=session,
         mounts=mounts,
         envs=envs,
+        export_namespace=ephemeral_repo.namespace if ephemeral_repo else None,
     )
     print(render_plan(plan, color=color_enabled()))
 
@@ -993,6 +969,23 @@ def run_agent(
         internal_env=internal_env or None,
     )
 
+    watcher = None
+    if ephemeral_repo is not None:
+        audit_host_git(cwd, BASE_STATE_DIR)
+        prepare_session(
+            ephemeral_repo,
+            SessionRecord(
+                repo=cwd.resolve(),
+                namespace=ephemeral_repo.namespace,
+                base=ephemeral_repo.base,
+                image_tag=config.image_tag,
+                instance=instance_name,
+            ),
+        )
+        cleanup_stale_container(sidecar_name(instance_name))
+        if start_sidecar(config.image_tag, instance_name, ephemeral_repo):
+            watcher = ExportWatcher(cwd, ephemeral_repo).start()
+
     try:
         _run_podman(command, instance_name)
     except FileNotFoundError:
@@ -1002,27 +995,8 @@ def run_agent(
         print(f"Error: Failed to execute podman command: {execution_error}", file=sys.stderr)
         sys.exit(1)
     finally:
-        # Drop this session's worktree registration from the repo's .git. Its
-        # gitdir points at the container-only /sandbox/<instance> path, so
-        # targeted `remove --force` on that one path leaves any other live
-        # session's worktree alone. A branch that adds nothing to main is then
-        # pruned; unique work stays for review.
         if ephemeral_repo is not None:
-            repo = Path.cwd()
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repo),
-                    "worktree",
-                    "remove",
-                    "--force",
-                    ephemeral_repo.worktree,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            prune_matching_branch(repo, ephemeral_repo.branch)
+            finish_session(cwd, instance_name, ephemeral_repo, watcher)
 
 
 def _run_podman(command: list[str], instance_name: str) -> None:
@@ -1053,9 +1027,11 @@ def _run_podman(command: list[str], instance_name: str) -> None:
         )
         sys.exit(128 + signum)
 
-    signal.signal(signal.SIGHUP, _force_remove)
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, _force_remove)
     try:
         proc.wait()
     finally:
-        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_DFL)
     raise SystemExit(proc.returncode or 0)

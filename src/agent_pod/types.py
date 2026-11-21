@@ -361,10 +361,12 @@ class ProfileConfig(BaseModel):
         default=True,
         examples=[True],
         description=(
-            "Ephemeral git sessions: in a git repo, mount the .git read-write so the "
-            "container creates its own per-session worktree on it — only committed "
-            "files reach the host. Default true; `ephemeral: false` (`ap run "
-            "--no-ephemeral`) mounts the working tree directly at /sandbox."
+            "Ephemeral git sessions: in a git repo, mount the .git read-only and let "
+            "the container commit to its own session repo; its "
+            "`agent/<profile>/<session>/*` branches are copied into your repo as they "
+            "change — only committed work reaches the host. Default true; "
+            "`ephemeral: false` (`ap run --no-ephemeral`) mounts the working tree "
+            "directly at /sandbox."
         ),
     )
     flake: FlakeOverrides | None = Field(

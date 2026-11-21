@@ -2,45 +2,59 @@
 
 ## CLI / UX
 
-- [ ] launch screen: `build_image` echoes the generated Dockerfile (`--- Generated Dockerfile ---` in `container/builder.py`) — instead show nothing, or the run plan (`ap plan`) for a built-in agent
-- [x] ~~proper logging~~ — done: stdlib `logging` in `agent_pod/log.py`; warnings/errors go to stderr with the existing `Warning:`/`Error:` prefixes, `-v/--verbose` enables DEBUG (subprocess commands + tracebacks)
-- [x] ~~error boundary in main()~~ — done: `main()` wraps dispatch, catches known failures (invalid config, build/podman failures surface as SystemExit) and prints one clean collapsed `Error:` line + non-zero exit instead of a raw traceback; full traceback only under `-v`
 - [ ] `ap doctor` / preflight command: run the podman / rootless / git / network / nix-in-docker checks the build path already performs, with actionable messages — so the first `ap run` fails with "install podman" rather than a slow build dying at step 3; the checks exist scattered in the build path
-- [] tidy up the cli — [decided] the positional IS the profile, not the harness (`ProfileConfig.agent` stays: the profile's `agent` is the default harness when that profile is active). `ap run <profile>` selects the profile (the `--profile` flag goes away), and the harness comes from the profile's `agent`, else the config's default `agent`, with `--agent <name>` to override explicitly. `ap run fixes` = fixes' own agent (or config default); `ap run fixes --agent pi` = pi under the fixes profile's overrides; `ap run` = config default agent under the config default profile. Bashing in is a real subcommand, not an alias: `ap shell <profile>` runs the same harness but replaces the entrypoint with an interactive bash shell, and the `run --bash` flag is removed
-- [x] ~~remove the disposable-worktree feature~~ — actually removed for real: host-side worktrees are gone (no more `ap worktree keep|integrate`, no host `worktrees/` state, no auto-tidy). In a git repo the host mounts just the repo's `.git` at `/repo/.git` (`ephemeral: true` in config, default false) and the **container** creates its own per-session worktree at `/sandbox` on `agent/<profile>/<session>`, forked from the host HEAD; only committed files ever reach the host. On exit `git worktree prune` drops the now-container-owned metadata (the old broken-host-pointer problem: worktrees referencing host-only paths are gone). Reviewing a session is a plain host-side `git merge agent/<profile>/<session>`.
 - [ ] shell into a live session: `ap exec <agent> <session> -- <cmd>` (attach only to a running container; dead sessions go via `sessions --rm`, re-entering a session's state is `run --session <name>` again)
-- [ ] interactive session picker — [ui/ux needs thought] fuzzy list of profiles to shell into, with a live-session indicator per profile; once a profile is selected, choose re-enter a live session or start a new one under that profile
+- [ ] interactive session picker — [ui/ux needs thought] `ap shell` already lists open session containers and attaches to the picked one; extend it to a fuzzy list of profiles with a live-session indicator per profile, then choose re-enter a live session or start a new one under that profile
 - [ ] config to choose the shell in a profile
 - [ ] check for profile name conflicts (with agent names, subcommand names, session names)
-- [x] ~~move hardcoded constants into config/types section~~ — done: `STATE_DIR` + `DEFAULT_PROFILE` live in `types.py`, replacing the `~/.config/container-agents` literal that was hardcoded in `cli.py`, `runner.py`, `loader.py`, and `prompts/loader.py`
 
 ## Config & profiles
 
 - [ ] discover the project config at every directory level: walk up from the cwd and merge each `.agent-pod.yaml` found (nearest wins per key) — today only `./.agent-pod.yaml` in the working directory is read
 (`loader._project_config_path()` returns `Path.cwd() / CONFIG_NAME`)
-- [ ] make the agent name and email for git configrable.
+- [ ] config override for the sandbox git identity — today it is seeded from the host's `user.name`/`user.email`, falling back to the image's `AI Agent` default
 - [ ] research profile: create one (e.g. an example `research:` profile — agent + context files for web-research work, alongside `audit`/`daily` in the docs)
 - [ ] allow configuring the agent's JSON settings inline in a profile (a `settings:` dict), not just via a `settings_file` host path
-- [ ] per-profile flake overrides: profiles only allow run-level keys (agent, context_files, files, extra_args, settings_file) — add `allow_unfree`, `permitted_insecure`, `extra_packages` to ProfileConfig so a profile can build with unfree/insecure gates open
-- [x] ~~config options for allow_unfree / allow_vulnerabilities~~ — done: `allow_unfree` + `permitted_insecure` (version-pinned, default-deny), see README
+- [ ] per-profile flake overrides: profiles only allow run-level keys (agent, context_files, files, extra_args, settings_file, session) — add `allow_unfree`, `permitted_insecure`, `extra_packages` to ProfileConfig so a profile can build with unfree/insecure gates open
 - [ ] ADR on how profile settings merge: should profiles be self-contained, or inherit settings from elsewhere?
 
 ## Features
 
-- [ ] review/merge-conflict feature = a bundled profile, not new code — a `review` profile that uses profile→agent to pick the harness and mounts a review/merge-instructions context file (reuses builtin:ephemeral-git-workflow skill). Deliver: (a) review prompt file, (b) example `review:` profile in the docs/init, (c) test `ap run review` against a repo with conflicts
-- [ ] analytics agent = a bundled profile, not new code — a profile that mounts session state read-only (`~/.config/container-agents/<agent>/<session>/` state dirs + `agent/<profile>/<session>` branches) and a prompt file to cluster recurring errors from transcripts. Deliver: (a) analyst prompt file, (b) example `analytics:` profile in docs/init, (c) session-log capture — today only pi's `sessions` state dir persists; `ap` never logs the agent's terminal output, so verify/capture transcripts across all agents before the analyst has anything to read
-- [ ] transcript scanner = the small parser that feeds the analytics item above: parse pi session JSONL (`~/.pi/agent/sessions/<session>/*.jsonl` — `message`/`toolCall`/`toolResult`/`fetch`/`search` events) and cluster recurring tool failures / errors into ranked optimisation candidates (e.g. repeated `find: command not found` → add findutils to the image). A tiny stdlib script + prompt, no framework
-- [ ] pi extensions in a named volume to improve startup time? — open question; runtime extensions now bake into the image (ADR 003), so a volume likely only helps the nix/buildah cache instead
-- [ ] a token limit to reach before automatic shutoff, might require work as it will be different for each harness.
-- [x] ~~inject the sandbox toolset into the generated AGENTS.md~~ — done: `_instructions_content` now adds an `### Installed tools` block under `## Sandbox access` listing the always-present base (`agent CLI`, `bash`, `git`) plus `flake.extra_packages`, with a `command -v` caveat so the agent stops guessing what's installed. Chose `extra_packages` over an entrypoint `command -v` scan because instructions are written host-side pre-launch and mounted read-only.
+- [ ] analytics agent = a bundled profile, not new code — a profile that mounts session state read-only (`~/.config/container-agents/<agent>/<session>/` state dirs + `agent/<profile>/<session>` branches) and a prompt file to cluster recurring errors from transcripts. Deliver: (a) analyst prompt file, (b) example `analytics:` profile in docs/init. Transcripts now persist as session state for pi, claude (`projects`) and opencode (`data`)
+- [ ] transcript scanner = the small parser that feeds the analytics item above: parse session JSONL (pi `~/.pi/agent/sessions/<session>/*.jsonl` — `message`/`toolCall`/`toolResult`/`fetch`/`search` events; claude `~/.claude/projects/<cwd>/<session>.jsonl`) and cluster recurring tool failures / errors into ranked optimisation candidates (e.g. repeated `find: command not found` → add findutils to the image). A tiny stdlib script + prompt, no framework
+- [ ] pi extensions in a named volume to improve startup time? — open question; runtime extensions now bake into the image, so a volume likely only helps the nix/buildah cache instead
 
 ## Docs & maintenance
 
-- [ ] ADR status update: ADR 004 is marked "spike + implementation pending" but all agents now build from named Nix flakes with no install_script — it's implemented; update the status so the repo docs aren't stale
+- [ ] `docs/reference/cli.md` still lists the removed `ap worktree keep|integrate` commands — drop them
 - [ ] further simplify the code, needs manual review
-- [ ] Github pages zensical site.
 
 ## Tests
 
 - [ ] prune redundant/duplicate tests (overlapping config, plan, and container suites) as part of the code-simplification pass
 - [ ] integration test(s) that run podman and/or docker — should be runnable inside a sandbox (might need switching to docker for docker-in-docker)
+
+## Roadmap: software factory
+
+Long-term direction: turn `ap` into the workcell primitive of an unattended
+pipeline (intake → implement → verify → review → gate → merge). Keep the
+orchestration as a thin layer on top of `ap` rather than spread through
+`runner.py`. Roughly in dependency order:
+
+- [ ] **isolate the container from the host `.git`** (security, do first) — ephemeral mode mounts the host's real `.git` read/write, so the agent can plant `.git/hooks/*` or set `core.fsmonitor`/`core.pager`/`core.sshCommand` in `.git/config`, which then execute on the host the next time git runs there (`ap`'s own prune/sweep, or the user's `git merge`). Mount the host `.git` read-only and give the container its own per-session repo in session state (borrowing host objects via alternates); never run host git inside that repo: the session branch comes back as a `git bundle` made by a throwaway agent-less export container, which the host fetches with fsck on
+- [ ] **continuous export** — while a session runs, an agent-less `--network=none` sidecar watches the session repo and writes a fresh bundle on each ref change; the host imports it into the `agent/<profile>/<session>/*` namespace (so stacked branches appear as the agent creates them), skipping a branch that's checked out on the host. Background import logs, never prints over the agent's TUI
+- [ ] **feedback channel to a running agent** — host-written `inbox/` mounted read-only, delivered by per-harness adapters (claude hook, pi extension, opencode plugin) that inject new messages into the agent's next turn; agent questions/status out via the result folder. Later: forge PR review comments relayed into the inbox, so stacked PRs get line-level feedback
+- [ ] **egress allowlisting** — replace the hardcoded `SANDBOX_NETWORK = "full"` with a per-profile `network: {mode: allowlist, allow: [...]}`: agent on a `podman network create --internal` network (no route out, fails closed), a proxy container on both networks allowing CONNECT/SNI only to listed hosts, `HTTPS_PROXY` injected as a convenience. Bundled agent yamls supply their API host; `ap plan`/`ap context` show the posture; proxy CONNECT log saved with the session. Check DNS doesn't leak off the internal network and that rootless netavark supports it
+- [ ] **headless runs** — `ap run --task "<prompt>"` / `--task-file`, non-TTY (no `-it`), per-harness headless invocation in the agent yaml (`claude -p`, `opencode run`, pi print mode), timeouts, per-profile `--cpus`/`--memory`/`--pids-limit`
+- [ ] **result folder** — per-session `out/` mounted at `/out`, copied out after exit with a hostile-input walk (regular files only via `O_NOFOLLOW`, file count/size caps, allowlisted names, no traversal, perms stripped). Host-written `result.json` holds measured facts (exit code, duration, commit range, verify results, tokens/cost); agent-written `agent-report.json` is strictly parsed (`extra="forbid"`) and display-only — never drives a gate
+- [ ] **token / cost budget** — a limit per task and per pipeline that kills the run when reached; differs per harness
+- [ ] **verify step** — check the session branch out in a fresh agent-less container and run the project's declared checks (`make check`, `make test`); gate on exit code, not on the agent's claim
+- [ ] **implement → verify loop** — on failure resume the same `--session` with the failure output, capped at N rounds
+- [ ] **reviewer profile** — separate run (not inside the implementer's task), read-only diff + spec, model API egress only, ideally a different model/harness; structured findings into its `out/`. Runs after verify passes. In-task self-review stays as a cheap pre-check. Also covers the old "review/merge-conflict bundled profile" idea
+- [ ] **risk gating** — host computes the tier deterministically from a policy file (e.g. `.agent-pod/risk.yaml`, path globs → tiers) **read from `main`, never the agent's branch**; auto-high for changes to the policy, CI, deps/lockfiles, mounts/secrets/network code, weakened/deleted tests, or diffs over a size threshold. The reviewer can only raise the tier. Low → auto-merge, medium → auto-PR awaiting approval, high → mandatory human review
+- [ ] **auto-merge + merge queue** — serialise: rebase onto current `main`, re-run verify on the rebased result, fast-forward, one revertable commit per merge. Start with docs/tests-only as the low tier and widen as metrics allow
+- [ ] **host-side delivery** — push and PR creation from the host after gates pass; the sandbox never holds forge credentials
+- [ ] **intake** — task sources (labelled GitHub issues, a `tasks/` dir) turned into specs with an acceptance-criteria section
+- [ ] **orchestrator** — `ap factory`/`ap dispatch`: pull tasks, concurrency limit, retries with backoff, declarative `pipelines:` in config where each stage references a profile + prompt template
+- [ ] **observability** — status view across jobs (extend `ap sessions`), stored transcripts/logs, metrics: pass rate per profile/model, rounds-to-green, human rejection rate
+- [ ] **scale (later)** — remote podman / k8s backends, shared nix and image cache

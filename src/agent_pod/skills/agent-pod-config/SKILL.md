@@ -50,7 +50,7 @@ Common ones; agent-pod's `docs/reference/config.md` and the annotated
 |---|---|
 | `agent` | Default harness for `ap run` when none is given (`pi`, `opencode`, `claude`). |
 | `session` | Default `--session` value. |
-| `ephemeral` | `true`: mount the repo's `.git` read-write and let the container commit to its own `agent/<profile>/<session>` worktree. Default `false` mounts the working tree directly at `/sandbox`. |
+| `ephemeral` | Default `true`: mount the repo's `.git` read-only and let the container commit to its own session repo, whose `agent/<profile>/<session>/*` branches are copied into the host repo as they change. `false` mounts the working tree directly at `/sandbox`. |
 | `context_files` | Default `--context-file` entries, `HOST_PATH[:NAME]`. |
 | `files` | Extra mounts; appends to the agent's own list. |
 | `passthrough_envs` | Host env vars to forward into the sandbox (each needs a `description`). |

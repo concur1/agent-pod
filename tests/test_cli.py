@@ -523,6 +523,8 @@ class TestCmdSessions:
         assert not state_dir.exists()
         # podman rm -f instance was invoked
         assert ["podman", "rm", "-f", "pi-sandbox-instance-dev"] in calls
+        # ...and its export sidecar.
+        assert ["podman", "rm", "-f", "pi-sandbox-instance-dev-export"] in calls
         assert not any(c[0] == "podman" and c[1] == "volume" for c in calls)
 
     def test_rm_leaves_repo_git_alone(self, tmp_path, monkeypatch, capsys):

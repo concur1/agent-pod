@@ -168,33 +168,42 @@ default 10s.
 Two repo modes, selected by the user config's `ephemeral` field:
 
 - **Ephemeral (`true`, inside a git repo with at least one commit):** the host
-  repo's **`.git`** is mounted read-write at `/repo/.git` (not the working tree)
-  and four internal env vars are set — `AP_BRANCH=agent/<profile>/<session>`,
-  `AP_BASE=<host HEAD commit>`, `AP_REPO_GIT=/repo/.git`, and
-  `AP_WORKTREE=/sandbox/<instance>` (the per-session worktree path). The baked
-  `agent-pod-entrypoint` then runs
-  `git --git-dir=/repo/.git worktree add -b $AP_BRANCH $AP_WORKTREE $AP_BASE` on
-  first run, falling back to `... worktree add --force $AP_WORKTREE $AP_BRANCH`
-  when resuming a session whose branch already exists, and execs the agent from
-  inside that worktree. Because each session's worktree is a distinct subfolder
-  of `/sandbox`, concurrent sessions on one repo never collide on a shared path,
-  and a crashed session's leftover registration never blocks a fresh one. The
-  container owns the worktree, so every git path it writes is a container path
-  — the broken host-path pointer problem is gone. **Only committed files ever
-  reach the host**: uncommitted/untracked work stays inside the pod. On exit
-  `run_agent` runs a best-effort
-  `git worktree remove --force $AP_WORKTREE` so only this session's registration
-  is dropped from `.git` — other live sessions' worktrees are left alone; the
-  `agent/<profile>/<session>` branch itself stays for review.
+  repo's **`.git`** is mounted **read-only** at `/host.git` (not the working
+  tree), and the session's own repo — `<state>/.session-git/<repo hash>/repo.git`, keyed
+  by the host repo path — read-write at `/repo.git`. Four internal env vars are
+  set: `AP_BRANCH=agent/<profile>/<session>/main`,
+  `AP_NAMESPACE=agent/<profile>/<session>`, `AP_BASE=<host HEAD commit>`, and
+  `AP_WORKTREE=/sandbox/<instance>`. On first run the baked
+  `agent-pod-entrypoint` inits the bare session repo with alternates pointing
+  at `/host.git/objects`, adds `/host.git` as the `host` remote, and fetches any
+  namespace branches the host already has; it then checks `AP_BRANCH` out at
+  `AP_WORKTREE` (forking from `AP_BASE` when the branch is new) and execs the
+  agent there. **Only committed work in the namespace ever reaches the host.**
+
+  Export is continuous, handled by `session_repo.py`. Before launching the
+  agent, `run_agent` starts an **export sidecar** (`<instance>-export`: same
+  image, `--entrypoint agent-pod-export`, `--network=none`, `/host.git` and
+  `/repo.git` read-only, only `/out` writable) that bundles the namespace on
+  each ref change, and an `ExportWatcher` thread that validates each bundle
+  (namespace-only plain branch names, ≤ 20 refs, size cap, fsck on fetch) and
+  mirrors it into the host repo — logging to `export.log` in the session dir,
+  never the terminal. On exit `finish_session` (with SIGHUP/SIGTERM ignored)
+  stops the sidecar so its final pass exports the last commits, drains the
+  watcher, and prunes namespace branches that add nothing to `main`. The host
+  never runs git inside the session repo. A `session.json` record (host-written,
+  never mounted) lets the next launch recover sessions whose `ap` was killed:
+  `recover_orphan_sessions` stops an orphan sidecar, imports its pending export,
+  or runs a one-shot `agent-pod-export --once` pass when the session repo's
+  refs (read as plain files) are newer than the last import.
 - **Direct (`false`, or not a git repo / no commits):** the working directory
   is mounted at `/sandbox` as before; no `AP_*` env, the entrypoint runs the
   agent directly.
 
 `run_agent` does **not** `exec` podman; it runs it as a child process and
-traps `SIGHUP`. `--rm` only removes the container when it exits on its own, so
+traps `SIGHUP` and `SIGTERM`. `--rm` only removes the container when it exits on its own, so
 when the terminal is torn down — e.g. a zellij pane running the agent is closed
 — a TUI agent (opencode keeps a background server) can survive and keep the
-container alive, consuming memory. On `SIGHUP` agent-pod force-runs
+container alive, consuming memory. On either signal agent-pod force-runs
 `podman stop -t 0` then `podman rm -f` on the instance, so closing the pane
 always frees the container.
 
