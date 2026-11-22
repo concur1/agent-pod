@@ -202,6 +202,33 @@ class VerifyOverrides(BaseModel):
     rounds: int | None = Field(default=None, ge=1, examples=[3], description=_VERIFY_ROUNDS_DOC)
 
 
+_REVIEW_PROFILE_DOC = (
+    "Profile whose agent reviews a session branch (`ap review`, `ap run --task "
+    "--verify --review`): its agent, model (`extra_args`) and `prompt` apply, but "
+    "it always runs with network access to its model API only, the code read-only, "
+    "and its own `<session>-review` state."
+)
+_REVIEW_TIMEOUT_DOC = "Time limit for one review (`30s`, `45m`, `2h`; `0` for none)."
+
+
+class ReviewConfig(BaseModel):
+    """The agent review `ap review` / `ap run --task --verify --review` runs."""
+
+    profile: str = Field(default="reviewer", description=_REVIEW_PROFILE_DOC)
+    timeout: Duration = Field(default="20m", description=_REVIEW_TIMEOUT_DOC)
+
+
+class ReviewOverrides(BaseModel):
+    """All-optional mirror of ReviewConfig so user configs can override any subset."""
+
+    profile: str | None = Field(
+        default=None, examples=["reviewer"], description=_REVIEW_PROFILE_DOC
+    )
+    timeout: Duration | None = Field(
+        default=None, examples=["20m"], description=_REVIEW_TIMEOUT_DOC
+    )
+
+
 class HeadlessConfig(BaseModel):
     """How a harness runs a task unattended (`ap run --task`); set by the agent configs."""
 
@@ -475,6 +502,10 @@ class AgentConfig(BaseModel):
         default_factory=VerifyConfig,
         description="Checks a session branch is verified with (see VerifyConfig).",
     )
+    review: ReviewConfig = Field(
+        default_factory=ReviewConfig,
+        description="The agent review of a session branch (see ReviewConfig).",
+    )
 
     @property
     def allowed_hosts(self) -> list[str]:
@@ -682,6 +713,14 @@ class ProfileConfig(BaseModel):
         description=(
             "Checks `ap verify` runs on a session branch (see VerifyConfig). "
             "`commands`, `timeout` and `rounds` override separately."
+        ),
+    )
+    review: ReviewOverrides | None = Field(
+        default=None,
+        examples=[{"profile": "reviewer", "timeout": "20m"}],
+        description=(
+            "Agent review of a session branch (see ReviewConfig). `profile` and "
+            "`timeout` override separately."
         ),
     )
 

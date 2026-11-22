@@ -13,6 +13,9 @@ from agent_pod.container.cleanup import cleanup_stale_container, container_runni
 from agent_pod.container.egress import Egress
 from agent_pod.container.run_result import (
     CommandResult,
+    Finding,
+    Findings,
+    ReviewResult,
     RoundResult,
     Usage,
     VerifyResult,
@@ -20,6 +23,7 @@ from agent_pod.container.run_result import (
 )
 from agent_pod.container.runner import (
     Launch,
+    Reviewer,
     TaskRun,
     _launch,
     _run_podman,
@@ -1605,14 +1609,51 @@ class TestRunAgentTask:
 class TestVerifyLoop:
     """`run_agent(task=..., verify=True)` rounds, with each launch stubbed."""
 
-    def _run(self, monkeypatch, tmp_path, verify_statuses, *, task_status="ok", rounds=None):
+    def _run(
+        self, monkeypatch, tmp_path, verify_statuses, *, task_status="ok", rounds=None, reviews=None
+    ):
         _patch_prereqs(monkeypatch, tmp_path)
         monkeypatch.chdir(tmp_path)
         tasks = []
+        reviewed = []
+        if reviews is not None:
+            monkeypatch.setattr(
+                "agent_pod.container.runner.resolve_reviewer",
+                lambda cfg: Reviewer("reviewer", "claude", ProfileConfig(), 60),
+            )
+
+            def fake_review(**kw):
+                reviewed.append(kw["branch"])
+                status = reviews[len(reviewed) - 1]
+                severity = "major" if status == "changes_requested" else "nit"
+                findings = Findings(
+                    verdict="approve",
+                    summary="s",
+                    findings=[Finding(severity=severity, title=f"review {len(reviewed)}")],
+                )
+                moment = now()
+                return ReviewResult(
+                    status=status,
+                    branch=kw["branch"],
+                    sha="abc",
+                    started=moment,
+                    ended=moment,
+                    duration_s=0,
+                    timeout_s=60,
+                    agent="claude",
+                    profile="reviewer",
+                    exit_code=0,
+                    findings=findings,
+                )
+
+            monkeypatch.setattr("agent_pod.container.runner.run_review", fake_review)
 
         def fake_launch(launch, run, task, round_no):
             tasks.append(task)
             run.dir.mkdir(parents=True, exist_ok=True)
+            run.repo = MagicMock(
+                branch="agent/default/dev/main", base="base", namespace="agent/default/dev"
+            )
             log = run.dir / VERIFY_LOG
             start = log.stat().st_size if log.exists() else 0
             with open(log, "ab") as handle:
@@ -1656,7 +1697,14 @@ class TestVerifyLoop:
         cfg = ProfileConfig(verify=VerifyOverrides(commands=["make test"]))
         with pytest.raises(SystemExit) as excinfo:
             run_agent(
-                "claude", [], session="dev", user_cfg=cfg, task="Fix it", verify=True, rounds=rounds
+                "claude",
+                [],
+                session="dev",
+                user_cfg=cfg,
+                task="Fix it",
+                verify=True,
+                rounds=rounds,
+                review=reviews is not None,
             )
         (run_dir,) = (tmp_path / "state" / "claude" / "dev" / ".runs").iterdir()
         return excinfo.value.code, tasks, json.loads((run_dir / "result.json").read_text())
@@ -1685,6 +1733,35 @@ class TestVerifyLoop:
         code, tasks, result = self._run(monkeypatch, tmp_path, ["failed"] * 3, task_status="failed")
         assert code == 1 and len(tasks) == 1
         assert result["stop_reason"] == "task_failed"
+
+    def test_review_findings_feed_the_next_round(self, tmp_path, monkeypatch):
+        code, tasks, result = self._run(
+            monkeypatch,
+            tmp_path,
+            ["passed", "failed", "passed"],
+            reviews=["changes_requested", "approved"],
+        )
+        assert code == 0 and len(tasks) == 3
+        assert "reviewer asked for changes" in tasks[1] and "review 1" in tasks[1]
+        assert "round 2 failure" in tasks[2]  # a failed verify skips the review
+        assert [r["review"] and r["review"]["status"] for r in result["rounds"]] == [
+            "changes_requested",
+            None,
+            "approved",
+        ]
+        assert result["stop_reason"] == "approved" and result["review"]["status"] == "approved"
+
+    def test_review_never_approving_exits_1(self, tmp_path, monkeypatch):
+        code, tasks, result = self._run(
+            monkeypatch, tmp_path, ["passed"] * 3, reviews=["changes_requested"] * 3
+        )
+        assert code == 1 and len(tasks) == 3
+        assert result["stop_reason"] == "rounds_exhausted"
+
+    def test_review_error_stops_the_loop(self, tmp_path, monkeypatch):
+        code, tasks, result = self._run(monkeypatch, tmp_path, ["passed"] * 3, reviews=["error"])
+        assert code == 1 and len(tasks) == 1
+        assert result["stop_reason"] == "review_unavailable"
 
 
 class TestContinueArgs:

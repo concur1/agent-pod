@@ -58,6 +58,15 @@
 # `skills` here flips the bundled read-only ~/.agent/skills mount to read/write.
 # (For writes to flow straight back to the host, drop `seed: true`.)
 # profile: readonly
+# Checks and agent review a session branch is gated on (see docs/guides/tasks.md).
+# The reviewer always runs read-only with network access to its model API only.
+# verify:
+#   commands: [make check, make test]
+#   rounds: 3
+# review:
+#   profile: reviewer
+#   timeout: 20m
+
 # profiles:
 #   readonly:
 #     agent: pi
@@ -65,6 +74,9 @@
 #   grunt:
 #     agent: opencode
 #     extra_args: [--model, fast]
+#   reviewer:        # used by `ap review` / `ap run --task --verify --review`
+#     agent: claude
+#     extra_args: [--model, claude-opus-5-5]
 #   audit:
 #     agent: claude
 #     context_files: [docs/spec.md, docs/api.md:api.md]

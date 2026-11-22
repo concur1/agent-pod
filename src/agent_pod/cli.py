@@ -13,8 +13,8 @@ from agent_pod.config import (
     get_user_config,
 )
 from agent_pod.container import run_agent
-from agent_pod.container.run_result import OUTPUT_LOG, RESULT_FILE, find_runs, follow
-from agent_pod.container.runner import verify_branch
+from agent_pod.container.run_result import OUTPUT_LOG, RESULT_FILE, TASK_FILE, find_runs, follow
+from agent_pod.container.runner import review_branch, verify_branch
 from agent_pod.container.session_repo import sidecar_name
 from agent_pod.container.verify import branch_profile_session, list_branches, session_branches
 from agent_pod.log import configure_logging
@@ -248,6 +248,9 @@ def _task_text(args: argparse.Namespace) -> str | None:
     if (getattr(args, "verify", False) or rounds is not None) and task is None:
         print("Error: --verify/--rounds only apply to --task/--task-file runs.", file=sys.stderr)
         raise SystemExit(2)
+    if getattr(args, "review", False) and task is None:
+        print("Error: --review only applies to --task/--task-file runs.", file=sys.stderr)
+        raise SystemExit(2)
     if rounds is not None and rounds < 1:
         print("Error: --rounds must be at least 1.", file=sys.stderr)
         raise SystemExit(2)
@@ -316,6 +319,7 @@ def _run(args: argparse.Namespace, use_bash: bool, label: str) -> None:
         timeout=getattr(args, "timeout", None),
         verify=getattr(args, "verify", False) or getattr(args, "rounds", None) is not None,
         rounds=getattr(args, "rounds", None),
+        review=getattr(args, "review", False),
     )
 
 
@@ -353,13 +357,31 @@ def _session_branch(cwd: Path, session: str) -> str:
 
 def cmd_verify(args: argparse.Namespace) -> None:
     """`ap verify` — run the profile's `verify.commands` on a session branch."""
+    branch, session, eff, agent = _branch_target(args)
+    verify_branch(agent, session, branch, eff)
+
+
+def _branch_target(args: argparse.Namespace) -> tuple[str, str, ProfileConfig, str]:
+    """(branch, session, effective config, agent) for `ap verify`/`ap review`."""
     if args.session is None and args.branch is None:
-        print("Error: give a session or --branch to verify.", file=sys.stderr)
+        print(f"Error: give a session or --branch to {args.subcommand}.", file=sys.stderr)
         raise SystemExit(2)
     branch = args.branch or _session_branch(Path.cwd(), args.session)
     profile, session = branch_profile_session(branch) or (None, "default")
     _, eff = _effective_user_config(get_user_config(), profile)
-    verify_branch(_resolve_agent(args.agent, eff, "verify"), session, branch, eff)
+    return branch, session, eff, _resolve_agent(args.agent, eff, args.subcommand)
+
+
+def cmd_review(args: argparse.Namespace) -> None:
+    """`ap review` — have the review profile's agent review a session branch."""
+    branch, session, eff, agent = _branch_target(args)
+    task = None
+    if args.task_file is not None:
+        task = _task_text(args)
+    else:
+        runs = find_runs(_state_dir(), None, session)
+        task = (runs[-1] / TASK_FILE).read_text() if runs else None
+    review_branch(agent, session, branch, eff, task)
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -699,6 +721,15 @@ def main() -> None:
         ),
     )
     run_parser.add_argument(
+        "--review",
+        action="store_true",
+        help=(
+            "With --verify: after verify passes, the `review.profile` agent reviews the "
+            "branch; its blocker/major findings are fed back as the next round. Exits 0 "
+            "only when the review approves."
+        ),
+    )
+    run_parser.add_argument(
         "--rounds",
         type=int,
         default=None,
@@ -837,6 +868,33 @@ def main() -> None:
         help="Agent whose image to run the checks in (default: the profile's `agent`).",
     )
 
+    review_parser = subparsers.add_parser(
+        "review",
+        parents=[_VERBOSE],
+        help="Have the review profile's agent review a session branch (read-only, model API only)",
+    )
+    review_parser.add_argument(
+        "session",
+        nargs="?",
+        default=None,
+        help="Session whose agent/<profile>/<session>/main branch to review.",
+    )
+    review_parser.add_argument(
+        "--branch", default=None, help="Review this branch instead of a session's."
+    )
+    review_parser.add_argument(
+        "--agent",
+        choices=get_all_agent_names(),
+        default=None,
+        help="Agent of the session's profile (for its `review` config).",
+    )
+    review_parser.add_argument(
+        "--task-file",
+        metavar="PATH",
+        default=None,
+        help="The task the change was for (default: the session's latest task run, if any).",
+    )
+
     plan_parser = subparsers.add_parser(
         "plan",
         parents=[_VERBOSE, _TARGET_OPTIONS],
@@ -885,6 +943,8 @@ def main() -> None:
             cmd_logs(args)
         elif args.subcommand == "verify":
             cmd_verify(args)
+        elif args.subcommand == "review":
+            cmd_review(args)
         else:
             parser.print_help()
 

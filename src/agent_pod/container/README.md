@@ -214,7 +214,14 @@ teardown `run_verify` (`verify.py`) checks the session branch, and while it
 fails `loop.py` builds the next round's task (`task-<n>.md`) from the original
 task plus each failing command's output tail, launched with the harness's
 `headless.continue_args`; `output.log`/`verify.log` are appended per round and
-`result.json` lists the `rounds` and the `stop_reason`. `ap logs [-f]` renders
+`result.json` lists the `rounds` and the `stop_reason`. With `--review`, a
+passing verify is followed by `run_review`: `review.py` writes the bundle
+(diff, task, verify result) and exports the tree into `review-<n>/`, the
+reviewer profile (`locked_down`: allowlist with `required_hosts` only, no
+session repo) runs headless as session `<session>-review` with the tree
+read-only at `/sandbox`, the bundle at `/run/agent-pod/review` and only
+`/run/agent-pod/out` writable, and its `findings.json` is read through
+`agent_output.py` (no symlinks, size cap, strict model). `ap logs [-f]` renders
 or follows a run's log. `resources` adds `--cpus`/`--memory`/`--pids-limit` to every run.
 
 Network egress (`egress.py`), per the config's `network.mode`:

@@ -42,7 +42,10 @@ The verify step is built (`ap verify`, `ap run --task --verify`,
 `container/verify.py`) and `scripts/check-verify.sh` passes on the user's
 host. The implement→verify loop is built (`--verify` retries up to
 `verify.rounds`, `container/loop.py`); `scripts/check-loop.sh` still has to
-pass on the user's host. Next roadmap items, in order: reviewer profile, risk gating, auto-merge + merge queue, host-side delivery, intake,
+pass on the user's host. The reviewer is built (`ap review`, `--review`,
+`container/review.py`, `container/agent_output.py`); `scripts/check-review.sh`
+still has to pass on the user's host. Next roadmap items, in order:
+risk gating, auto-merge + merge queue, host-side delivery, intake,
 orchestrator, observability.
 
 Open question for the user (affects the feedback channel and how headless runs

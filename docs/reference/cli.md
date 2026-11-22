@@ -13,6 +13,7 @@ The reference for the `ap` command: commands, options, and supported agents.
 | `run [profile]` | Build the image and launch the agent under a profile; with `--task`/`--task-file`, run it unattended (see [Run an agent on a task](../guides/tasks.md)) |
 | `logs [session]` | Show a headless task's output (the latest run, or that session's); `-f` keeps streaming until it finishes, `--raw` skips rendering claude's JSON events |
 | `verify [session]` | Run the config's `verify.commands` on the session's `agent/<profile>/<session>/main` branch (or `--branch B`) in a container without the agent; exits 0 when all pass, 1 on failure, 124 on timeout (see [Verify the result](../guides/tasks.md#verify-the-result)) |
+| `review [session]` | Have the `review.profile` agent review the session's branch (or `--branch B`), read-only and with network access to its model API only; `--task-file` gives the task it was for (default: the session's latest task run). Exits 0 when it approves, 1 when it asks for changes or its findings are unusable, 124 on timeout (see [Have an agent review the change](../guides/tasks.md#have-an-agent-review-the-change)) |
 | `shell [profile]` | Same build, but replace the agent entrypoint with an interactive bash shell. When session containers are open it lists them and attaches to the picked one instead. |
 | `build <agent>` | Build the container image without running it |
 | `init` | Interactively generate a user config file from the model's options |
@@ -72,6 +73,9 @@ profiles:                 # (2)!
   task, up to `verify.rounds` rounds (default 3); the last verify goes into
   `result.json` and sets the exit code.
 - `--rounds N` — `--verify` with at most N rounds (`1`: verify once, no retry).
+- `--review` — with `--verify`: once verify passes, the review profile's agent
+  reviews the branch; blocker/major findings become the next round's task, and
+  `ap` exits 0 only when the review approves.
 - `--context-file HOST_PATH[:NAME]` — mount a file into the agent and
   reference it from the generated instructions. Repeatable. This is sugar for
   a `files:` entry with `context: true` — the generic form, which behaves

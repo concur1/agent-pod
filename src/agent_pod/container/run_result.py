@@ -14,9 +14,9 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import Annotated, Literal, TextIO
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 RUNS_DIR = ".runs"
 TASK_FILE = "task.md"
@@ -26,6 +26,12 @@ TASK_CONTAINER = "/run/agent-pod/task.md"
 TIMEOUT_EXIT_CODE = 124
 _STAMP = "%Y%m%dT%H%M%SZ"
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x9b]")
+
+
+def clean(text: str) -> str:
+    """Text from the agent made safe for a terminal: no control characters."""
+    return _CONTROL_RE.sub("", text)
+
 
 Status = Literal["ok", "failed", "timeout", "interrupted"]
 VerifyStatus = Literal["passed", "failed", "timeout", "skipped", "error"]
@@ -73,7 +79,64 @@ class VerifyResult(BaseModel):
     egress_denied: list[DeniedEntry] = []
 
 
-StopReason = Literal["passed", "rounds_exhausted", "task_failed", "verify_unavailable"]
+StopReason = Literal[
+    "passed",
+    "approved",
+    "rounds_exhausted",
+    "task_failed",
+    "verify_unavailable",
+    "review_unavailable",
+]
+Severity = Literal["blocker", "major", "minor", "nit"]
+ReviewStatus = Literal["approved", "changes_requested", "error", "timeout"]
+BLOCKING: frozenset[Severity] = frozenset({"blocker", "major"})
+
+
+# Bounded strings from agent output, terminal control characters removed.
+ShortText = Annotated[str, Field(max_length=200), AfterValidator(clean)]
+PathText = Annotated[str, Field(max_length=500), AfterValidator(clean)]
+LongText = Annotated[str, Field(max_length=4000), AfterValidator(clean)]
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    severity: Severity
+    title: ShortText
+    file: PathText | None = None
+    line: int | None = Field(default=None, ge=1)
+    detail: LongText = ""
+
+
+class Findings(BaseModel):
+    """The reviewer's `findings.json`: untrusted, parsed strictly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: Literal["approve", "request_changes"]
+    summary: LongText
+    findings: list[Finding] = Field(default_factory=list, max_length=100)
+
+
+class ReviewResult(BaseModel):
+    status: ReviewStatus
+    branch: str
+    sha: str | None
+    started: datetime
+    ended: datetime
+    duration_s: float
+    timeout_s: int
+    agent: str
+    profile: str
+    exit_code: int | None
+    findings: Findings | None = None
+    message: str | None = None
+    egress_denied: list[DeniedEntry] = []
+
+    @property
+    def blocking(self) -> list[Finding]:
+        findings = self.findings.findings if self.findings else []
+        return [f for f in findings if f.severity in BLOCKING]
 
 
 class RoundResult(BaseModel):
@@ -87,6 +150,7 @@ class RoundResult(BaseModel):
     egress_denied: list[DeniedEntry]
     usage: Usage | None = None
     verify: VerifyResult | None = None
+    review: ReviewResult | None = None
 
 
 class RunResult(BaseModel):
@@ -105,6 +169,7 @@ class RunResult(BaseModel):
     egress_denied: list[DeniedEntry]
     usage: Usage | None = None
     verify: VerifyResult | None = None
+    review: ReviewResult | None = None
     rounds: list[RoundResult] = []
     stop_reason: StopReason | None = None
 
@@ -173,11 +238,6 @@ def _json_object(line: str) -> dict | None:
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
-
-
-def clean(text: str) -> str:
-    """Text from the agent made safe for a terminal: no control characters."""
-    return _CONTROL_RE.sub("", text)
 
 
 def _tool_summary(block: dict) -> str:

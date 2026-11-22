@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from agent_pod.config import get_effective_agent_config
+from agent_pod.config import get_effective_agent_config, get_user_config
 from agent_pod.container.builder import build_image, ensure_egress_image, image_exists
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
 from agent_pod.container.egress import (
@@ -30,7 +30,22 @@ from agent_pod.container.egress import (
     stop_egress,
     sweep_orphan_egress,
 )
-from agent_pod.container.loop import feedback_task, final_exit_code, stop_reason, total_usage
+from agent_pod.container.loop import final_exit_code, next_task, stop_reason, total_usage
+from agent_pod.container.review import (
+    OUT_CONTAINER,
+    REVIEW_CONTAINER,
+    REVIEW_DIR,
+    REVIEW_FILE,
+    ReviewDirs,
+    locked_down,
+    merge_base,
+    prepare_bundle,
+    read_findings,
+    review_exit_code,
+    review_session,
+    review_status,
+    review_task,
+)
 from agent_pod.container.run_result import (
     OUTPUT_LOG,
     RESULT_FILE,
@@ -38,6 +53,9 @@ from agent_pod.container.run_result import (
     TASK_FILE,
     TIMEOUT_EXIT_CODE,
     DeniedEntry,
+    Findings,
+    ReviewResult,
+    ReviewStatus,
     RoundResult,
     RunResult,
     StopReason,
@@ -47,6 +65,7 @@ from agent_pod.container.run_result import (
     now,
     parse_usage,
     run_dir_for,
+    stamp,
     status_for,
     substitute_task,
 )
@@ -69,6 +88,8 @@ from agent_pod.container.session_repo import (
 from agent_pod.container.verify import (
     NO_COMMANDS,
     VERIFY_LOG,
+    VerifyError,
+    branch_sha,
     run_verify,
     verify_dir_for,
     verify_exit_code,
@@ -80,6 +101,7 @@ from agent_pod.types import (
     AgentConfig,
     FileMount,
     ProfileConfig,
+    ReviewConfig,
     expand_host_path,
     parse_duration,
 )
@@ -389,6 +411,7 @@ def _instructions_content(
     mounts: list[Mount],
     env: Mapping[str, str],
     headless: bool = False,
+    review: bool = False,
 ) -> str:
     """The generated AGENTS.md: the bundled skill conventions plus the sandbox's grants.
 
@@ -411,6 +434,17 @@ def _instructions_content(
     )
     if config.prompt:
         lines.extend(["## Instructions", "", config.prompt, ""])
+    if review:
+        lines.extend(
+            [
+                "## Review",
+                "",
+                "You are running unattended as a code reviewer: nobody will answer "
+                "questions. The code is read-only and nothing you change is kept; your "
+                f"only output is the findings file your prompt describes, in `{OUT_CONTAINER}`.",
+                "",
+            ]
+        )
     if headless:
         lines.extend(
             [
@@ -426,7 +460,7 @@ def _instructions_content(
             ]
         )
     git_skill = mounted_skills.get(BUILTIN_EPHEMERAL_GIT_WORKFLOW)
-    if git_skill:
+    if git_skill and not review:
         lines.extend(
             [
                 "## Version control",
@@ -513,8 +547,12 @@ def build_mounts(
     ephemeral_repo: EphemeralRepo | None = None,
     env: Mapping[str, str] | None = None,
     task_file: Path | None = None,
+    review_dirs: ReviewDirs | None = None,
 ) -> list[Mount]:
     """Assemble every host mount and tmpfs the agent will get.
+
+    With `review_dirs` the workspace is the review's exported tree, read-only,
+    plus its bundle (read-only) and out dir (the reviewer's only writable output).
 
     Shared by the runner (which turns these into podman -v/--tmpfs args) and the
     `ap plan` preview, so the plan always reflects what will actually run. The
@@ -552,6 +590,30 @@ def build_mounts(
                 "to the host",
             )
         )
+    elif review_dirs is not None:
+        mounts += [
+            Mount(
+                host_path=review_dirs.src,
+                container_path="/sandbox",
+                mode="ro",
+                kind="repo",
+                description="The code under review (read-only)",
+            ),
+            Mount(
+                host_path=review_dirs.bundle,
+                container_path=REVIEW_CONTAINER,
+                mode="ro",
+                kind="review",
+                description="Review bundle: diff, task, verify result",
+            ),
+            Mount(
+                host_path=review_dirs.out,
+                container_path=OUT_CONTAINER,
+                mode="rw",
+                kind="out",
+                description="Your findings go here",
+            ),
+        ]
     else:
         mounts.append(
             Mount(
@@ -720,6 +782,7 @@ def build_mounts(
                 mounts,
                 os.environ if env is None else env,
                 headless=task_file is not None,
+                review=review_dirs is not None,
             )
         )
         mounts.append(
@@ -850,6 +913,7 @@ def resolve_run(
     settings_file: Path | None = None,
     prepare_state: bool = False,
     task_file: Path | None = None,
+    review_dirs: ReviewDirs | None = None,
 ) -> ResolvedRun:
     """Resolve a run's effective config, state dir, ephemeral repo, and mounts.
 
@@ -887,6 +951,7 @@ def resolve_run(
         ephemeral_repo=ephemeral_repo,
         env=env,
         task_file=task_file,
+        review_dirs=review_dirs,
     )
     return ResolvedRun(
         config=config, ephemeral_repo=ephemeral_repo, mounts=mounts, state_dir=host_dir
@@ -1000,6 +1065,7 @@ def run_agent(
     timeout: str | None = None,
     verify: bool = False,
     rounds: int | None = None,
+    review: bool = False,
 ) -> None:
     """Launch an agent under a profile's effective config.
 
@@ -1012,7 +1078,9 @@ def run_agent(
     With `verify` too, a successful task's branch is then verified (see
     `run_verify`); while it fails, the session is resumed with the failures as
     its next task, up to `rounds` (default `verify.rounds`) rounds in all, and
-    the last round's verify sets the exit code.
+    the last round's verify sets the exit code. With `review` too, a passing
+    verify is followed by an agent review (see `run_review`) whose blocker/major
+    findings are fed back the same way, and only an approval exits 0.
     """
     config = get_effective_agent_config(agent_name, user_cfg)
     if task is not None and not config.headless.args:
@@ -1021,6 +1089,10 @@ def run_agent(
     if verify and not config.verify.commands:
         print(f"Error: {NO_COMMANDS}.", file=sys.stderr)
         raise SystemExit(2)
+    if review and not verify:
+        print("Error: --review runs after --verify; add --verify.", file=sys.stderr)
+        raise SystemExit(2)
+    reviewer = resolve_reviewer(config.review) if review else None
 
     missing = missing_passthrough_envs(config, os.environ)
     if missing:
@@ -1084,11 +1156,24 @@ def run_agent(
         for round_no in range(1, run.rounds_max + 1):
             _launch(launch, run, round_task, round_no)
             last = run.rounds[-1]
-            reason = stop_reason(last, run.rounds_max) if verify else None
+            verified = last.status == "ok" and last.verify and last.verify.status == "passed"
+            if reviewer is not None and verified and run.repo is not None:
+                last.review = run_review(
+                    reviewer=reviewer,
+                    cwd=launch.cwd,
+                    branch=run.repo.branch,
+                    base=run.repo.base,
+                    task=task,
+                    verify=last.verify,
+                    dirs=ReviewDirs(run.dir / f"review-{round_no}"),
+                    session=session,
+                    log_path=run.dir / OUTPUT_LOG,
+                    header=f"\n=== agent-pod: review (round {round_no}) ===\n",
+                )
+            reason = stop_reason(last, run.rounds_max, review) if verify else None
             if reason is not None or last.verify is None:
                 break
-            log = (run.dir / VERIFY_LOG).read_bytes()
-            round_task = feedback_task(task, last.verify, log, round_no + 1, run.rounds_max)
+            round_task = next_task(task, last, run.dir / VERIFY_LOG, round_no + 1, run.rounds_max)
     finally:
         if run.rounds:
             _write_result(run, launch, reason)
@@ -1363,6 +1448,7 @@ def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> No
         egress_denied=merge_denials([r.egress_denied for r in run.rounds]),
         usage=total_usage([r.usage for r in run.rounds]),
         verify=last.verify,
+        review=last.review,
         rounds=run.rounds,
         stop_reason=reason,
     )
@@ -1379,6 +1465,8 @@ def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> No
             f"Verify {verify_status} after {len(run.rounds)}/{run.rounds_max} round(s) ({reason})",
             file=sys.stderr,
         )
+    if last.review is not None:
+        print(_review_line(last.review), file=sys.stderr)
     print(f"Result: {run.dir / RESULT_FILE}", file=sys.stderr)
 
 
@@ -1494,3 +1582,177 @@ def verify_branch(
         resource_args=resource_args(config),
     )
     raise SystemExit(verify_exit_code(result))
+
+
+@dataclass(frozen=True)
+class Reviewer:
+    """The review profile as it runs (see `locked_down`)."""
+
+    profile: str
+    agent: str
+    user_cfg: ProfileConfig
+    timeout_s: int
+
+
+def resolve_reviewer(review: ReviewConfig) -> Reviewer:
+    """The configured review profile, or exit 2 naming the config to add."""
+    user = get_user_config()
+    if review.profile not in user.profiles:
+        print(
+            f"Error: the review profile '{review.profile}' isn't defined. Add it to "
+            f".agent-pod.yaml, e.g.\n\nprofiles:\n  {review.profile}:\n    agent: claude\n"
+            "    extra_args: [--model, claude-opus-5-5]\n",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    profile = locked_down(user.effective(review.profile))
+    agent = profile.agent
+    if agent is None or not get_effective_agent_config(agent, profile).headless.args:
+        print(
+            f"Error: the review profile '{review.profile}' needs an `agent` with a headless "
+            "mode (claude, pi or opencode).",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return Reviewer(review.profile, agent, profile, parse_duration(review.timeout))
+
+
+def _review_line(review: ReviewResult) -> str:
+    counts: dict[str, int] = {}
+    for finding in review.findings.findings if review.findings else []:
+        counts[finding.severity] = counts.get(finding.severity, 0) + 1
+    found = ", ".join(f"{n} {severity}" for severity, n in counts.items()) or "no findings"
+    detail = f": {review.message}" if review.message else ""
+    return f"Review {review.status} ({found}){detail}"
+
+
+def run_review(
+    *,
+    reviewer: Reviewer,
+    cwd: Path,
+    branch: str,
+    base: str | None,
+    task: str | None,
+    verify: VerifyResult | None,
+    dirs: ReviewDirs,
+    session: str,
+    log_path: Path,
+    header: str = "",
+) -> ReviewResult:
+    """Review `branch` with the reviewer profile; review.json goes to `dirs.root`."""
+    started = now()
+    sha: str | None = None
+    exit_code: int | None = None
+    egress: Egress | None = None
+
+    def result(
+        status: ReviewStatus, findings: Findings | None = None, message: str | None = None
+    ) -> ReviewResult:
+        ended = now()
+        review = ReviewResult(
+            status=status,
+            branch=branch,
+            sha=sha,
+            started=started,
+            ended=ended,
+            duration_s=round((ended - started).total_seconds(), 1),
+            timeout_s=reviewer.timeout_s,
+            agent=reviewer.agent,
+            profile=reviewer.profile,
+            exit_code=exit_code,
+            findings=findings,
+            message=message,
+            egress_denied=[
+                DeniedEntry(kind=d.kind, host=d.host, count=d.count)
+                for d in (read_denied(egress.log_dir) if egress is not None else [])
+            ],
+        )
+        dirs.root.mkdir(parents=True, exist_ok=True)
+        (dirs.root / REVIEW_FILE).write_text(review.model_dump_json(indent=2) + "\n")
+        print(_review_line(review), file=sys.stderr)
+        return review
+
+    try:
+        sha = branch_sha(cwd, branch)
+        base = base or merge_base(cwd, sha)
+        if base is None:
+            return result("error", message=f"no merge base between HEAD and {branch}")
+        prepare_bundle(cwd, dirs, base, sha, task, verify)
+    except VerifyError as error:
+        return result("error", message=str(error))
+
+    rsession = review_session(session)
+    config = get_effective_agent_config(reviewer.agent, reviewer.user_cfg)
+    instance_name = get_instance_name(config, rsession)
+    if container_running(instance_name):
+        return result("error", message=f"a review is already running as '{instance_name}'")
+    cleanup_stale_container(instance_name)
+    if not image_exists(config.image_tag):
+        build_image(reviewer.agent, config, None)
+    ensure_egress_image()
+    resolved = resolve_run(
+        agent_name=reviewer.agent,
+        session=rsession,
+        profile=reviewer.profile,
+        cwd=cwd,
+        user_cfg=reviewer.user_cfg,
+        prepare_state=True,
+        review_dirs=dirs,
+    )
+    config = resolved.config
+    egress = start_egress(instance_name, config.allowed_hosts, egress_log_dir(resolved.state_dir))
+    command = _podman_command(
+        agent_name=reviewer.agent,
+        config=config,
+        instance_name=instance_name,
+        session=rsession,
+        use_bash=False,
+        extra_args=substitute_task(config.headless.args, review_task(branch, base, sha))
+        + (reviewer.user_cfg.extra_args or []),
+        env=os.environ,
+        mounts=resolved.mounts,
+        internal_env={**proxy_env(egress), **config.headless.env},
+        network_args=agent_network_args("allowlist", egress),
+        tty=False,
+    )
+    print(
+        f"Review by {reviewer.agent} (profile '{reviewer.profile}') of {branch} …",
+        file=sys.stderr,
+    )
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a") as log:
+        log.write(header)
+    try:
+        exit_code, timed_out = _run_task(command, instance_name, log_path, reviewer.timeout_s)
+    finally:
+        _finish_egress(egress)
+        shutil.rmtree(dirs.src, ignore_errors=True)
+    findings, problem = (None, "the review timed out") if timed_out else read_findings(dirs.out)
+    return result(review_status(findings, timed_out), findings, problem)
+
+
+def review_branch(
+    agent_name: str,
+    session: str,
+    branch: str,
+    user_cfg: ProfileConfig | None = None,
+    task: str | None = None,
+) -> None:
+    """`ap review`: review `branch` with the configured reviewer; exits with its result."""
+    config = get_effective_agent_config(agent_name, user_cfg)
+    reviewer = resolve_reviewer(config.review)
+    sweep_orphan_egress(container_running)
+    out_dir = agent_state_dir(reviewer.agent, review_session(session)) / REVIEW_DIR / stamp(now())
+    result = run_review(
+        reviewer=reviewer,
+        cwd=Path.cwd(),
+        branch=branch,
+        base=None,
+        task=task,
+        verify=None,
+        dirs=ReviewDirs(out_dir),
+        session=session,
+        log_path=out_dir / OUTPUT_LOG,
+    )
+    print(f"Result: {out_dir / REVIEW_FILE}", file=sys.stderr)
+    raise SystemExit(review_exit_code(result))
