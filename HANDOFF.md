@@ -5,15 +5,11 @@ Written 2026-11-21 at the end of a long session on branch
 state in agent-pod, so they don't carry over — this file does. Delete it once
 its contents are acted on or moved elsewhere.
 
-## First thing to do
+## Verified since
 
-Done since: `c703bbd` passes `make check` / `make test`; `--init` confirmed
-(PID 1 is `podman-init`, no zombie buildup); the egress orphan sweep confirmed
-on the host.
-
-Still to verify on the user's host: `ap run --task "Create hello.txt containing
-hi and commit it"`, and from another terminal `ap logs -f` while it runs; check
-the printed result line, `result.json`, and that the branch arrived.
+`c703bbd` passes `make check` / `make test`; `--init` confirmed (PID 1 is
+`podman-init`, no zombie buildup); the egress orphan sweep, headless
+`ap run --task` and `ap logs -f` confirmed on the host.
 
 ## What was built this session (all on this branch)
 
