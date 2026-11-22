@@ -225,7 +225,14 @@ read-only at `/sandbox`, the bundle at `/run/agent-pod/review` and only
 runs the same locked-down assessor (`_assess`, session `<session>-risk`) with
 the `risk:` rules read from the mainline's committed `.agent-pod.yaml` (plus
 the global config) and reads `risk.json`; the tier is raised to its cited rules'
-highest, and anything unusable is `high`. `ap logs [-f]` renders
+highest, and anything unusable is `high`. With `--merge` (or `ap merge`),
+`run_merge` acts on the tier (`merge.py`): a tier within `merge.auto` (from the
+mainline's committed config) and a change not touching `.agent-pod.yaml` is,
+under a lock in the git dir, squashed onto the mainline's tip with `git
+merge-tree` + `commit-tree`, verified again (reusing the round's verify when
+the tree is unchanged), and fast-forwarded — `merge --ff-only` in the worktree
+that has the mainline checked out, else a compare-and-swap `update-ref`; a moved
+mainline restarts it, up to `merge.attempts`. `ap logs [-f]` renders
 or follows a run's log. `resources` adds `--cpus`/`--memory`/`--pids-limit` to every run.
 
 Network egress (`egress.py`), per the config's `network.mode`:

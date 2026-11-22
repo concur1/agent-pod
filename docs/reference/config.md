@@ -49,6 +49,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `review` | `ReviewOverrides \| null` | `null` | Agent review of a session branch (see ReviewConfig). `profile` and `timeout` override separately. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
 | `risk` | `RiskConfig \| null` | `null` | Risk rules an agent judges each change against (`ap risk`, and after a passing `ap run --task --verify`). Top level only, and read from the mainline branch's copy of the project config — editing it in a working tree or branch has no effect until it is merged. |
+| `merge` | `MergeConfig \| null` | `null` | Which risk tiers `ap merge` / `--merge` land on the mainline unattended. Top level only, and read from the mainline branch's copy of the project config, like `risk`. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
 
 ### `files` entries
@@ -109,6 +110,15 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 | `low` | `list[str]` | `[]` | Plain-language descriptions of changes that are low risk. An agent judges each change against all the rules and picks the tier; with no rules it uses its own judgement. |
 | `profile` | `str \| null` | `null` | Profile whose agent assesses the risk; default: `review.profile`. It runs locked down like the reviewer, as its own `<session>-risk` session. |
 | `timeout` | `str` | `"20m"` | Time limit for one assessment; `0` for none. |
+
+### `merge` entries
+
+`merge` sets which risk tiers `ap merge` / `ap run --task --verify --merge` land on the mainline without a person. Like `risk`, it is read from the mainline branch's committed `.agent-pod.yaml` (and the global config).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `auto` | `none \| low \| medium \| high` | `"low"` | Highest risk tier merged without a person: a change at or below it is squashed onto the mainline, verified again and fast-forwarded; one above it is left on its branch. `none` turns auto-merge off. |
+| `attempts` | `int` | `3` | Times to re-squash and re-verify when the mainline moves mid-merge. |
 
 ### `verify` entries
 

@@ -236,12 +236,13 @@ def _check(
     egress_dir: Path,
     instance: str,
     resource_args: list[str],
+    sha: str | None,
 ) -> Outcome:
     """(status, sha, command results, message); containers and proxy removed on return."""
     if not config.verify.commands:
         return "skipped", None, [], NO_COMMANDS
     try:
-        sha = branch_sha(cwd, branch)
+        sha = sha or branch_sha(cwd, branch)
     except VerifyError as error:
         return "skipped", None, [], f"{error} (no commits to verify?)"
     try:
@@ -291,15 +292,17 @@ def run_verify(
     out_dir: Path,
     instance: str,
     resource_args: list[str],
+    sha: str | None = None,
 ) -> VerifyResult:
-    """Verify `branch` of the host repo at `cwd`; logs and verify.json go to `out_dir`."""
+    """Verify `branch` (or the commit `sha`) of the host repo at `cwd`; logs and verify.json
+    go to `out_dir`."""
     started = now()
     out_dir.mkdir(parents=True, exist_ok=True)
     log_path = out_dir / VERIFY_LOG
     log_path.touch()
     egress_dir = out_dir / "egress"
     status, sha, commands, message = _check(
-        config, cwd, branch, out_dir / "src", log_path, egress_dir, instance, resource_args
+        config, cwd, branch, out_dir / "src", log_path, egress_dir, instance, resource_args, sha
     )
     ended = now()
     verify = VerifyResult(

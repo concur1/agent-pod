@@ -47,9 +47,14 @@ pass on the user's host. The reviewer is built (`ap review`, `--review`,
 still has to pass on the user's host. Risk is assessed by an agent against
 plain-language `risk:` rules from `main`'s `.agent-pod.yaml` (`ap risk`,
 `container/risk.py`); `scripts/check-risk.sh` still has to pass on the user's
-host. Next roadmap items, in order: auto-merge + merge queue (acting on the
-tier), host-side delivery, intake,
-orchestrator, observability.
+host. The merge queue acts on the tier (`ap merge`, `ap run --task --verify
+--merge`, `container/merge.py`): within `merge.auto` (default low, read from
+main's committed config) the assessed commit is squashed onto main, verified
+again and fast-forwarded under a lock; anything else is held (exit 3), and a
+change editing `.agent-pod.yaml` is always held. `scripts/check-merge.sh` still
+has to pass on the user's host. Next roadmap items, in order: host-side
+delivery (PRs for held medium/high changes), intake, orchestrator,
+observability.
 
 Open question for the user (affects the feedback channel and how headless runs
 report progress): is feedback mainly for sessions they're attached to, or for

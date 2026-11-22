@@ -1051,3 +1051,22 @@ class TestRiskCommand(TestVerifyCommand):
     def test_prints_the_tier(self, project, capsys):
         self._main("dev")
         assert capsys.readouterr().out == "high\n"
+
+
+class TestMergeCommand(TestVerifyCommand):
+    """`ap merge` resolves branches like `ap verify`."""
+
+    def _main(self, *argv):
+        with (
+            patch.object(sys, "argv", ["ap", "merge", *argv]),
+            patch("agent_pod.cli.merge_branch") as merge,
+        ):
+            main()
+        return merge.call_args.args[:4]
+
+
+def test_run_merge_needs_a_task(capsys):
+    with patch.object(sys, "argv", ["ap", "run", "--merge"]), pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert "--merge only applies to --task" in capsys.readouterr().err

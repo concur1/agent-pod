@@ -19,6 +19,7 @@ The reference for the `ap` command: commands, options, and supported agents.
 | `build <agent>` | Build the container image without running it |
 | `init` | Interactively generate a user config file from the model's options |
 | `list` | List configured profiles (active marker, agent, flags); `--agents` lists supported agents |
+| `merge [session]` | Assess the session's branch (or `--branch B`) like `ap risk` and, if the tier is within `merge.auto`, squash it onto the mainline as one commit, verify that again and fast-forward the mainline. Exits 0 merged, 3 held for a person (tier too high, or it edits `.agent-pod.yaml`), 1 on a conflict, failed verify or error (see [Merge low-risk changes](../guides/tasks.md#merge-low-risk-changes)) |
 | `plan [profile]` | Preview the files, secrets, and env vars the agent will be granted |
 | `context [profile]` | Print the generated agent instructions (the AGENTS.md a profile mounts for the agent, with its custom prompt, mounts, forwarded env vars, and network posture) |
 | `sessions <agent>` | List sessions and their container status |
@@ -77,6 +78,9 @@ profiles:                 # (2)!
 - `--review` — with `--verify`: once verify passes, the review profile's agent
   reviews the branch; blocker/major findings become the next round's task, and
   `ap` exits 0 only when the review approves.
+- `--merge` — with `--verify`: once the run passes (and the review approves),
+  assess the risk and land the change on the mainline if `merge.auto` allows,
+  as `ap merge` does; the merge sets the exit code (0 merged, 3 held, 1 failed).
 - `--context-file HOST_PATH[:NAME]` — mount a file into the agent and
   reference it from the generated instructions. Repeatable. This is sugar for
   a `files:` entry with `context: true` — the generic form, which behaves

@@ -72,12 +72,17 @@ network:
 risk:
   high:
     - "anything that could weaken the sandbox boundary: mounts, the egress proxy and allowlist, the session repo export, secrets or credentials reaching a container"
-    - "changes to how agent-written output is trusted (findings, risk answers, out files) or to the verify, review and risk gates themselves"
+    - "changes to how agent-written output is trusted (findings, risk answers, out files) or to the verify, review, risk and merge gates themselves"
     - any change you're unsure about
   medium:
     - changes to the config format, CLI behaviour, or what is recorded in result.json
   low:
     - documentation, comments and tests-only changes
+# `ap merge` / `ap run --task --verify --merge`: low-risk changes land on main
+# without a person (squashed, verified again, fast-forwarded). Read from main's
+# committed copy, like `risk`.
+merge:
+  auto: low
 # `ap verify` / `ap run --task --verify`: checks run on a session branch in a
 # container without the agent.
 verify:

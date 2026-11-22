@@ -287,6 +287,35 @@ class RiskConfig(BaseModel):
         return [(n, tier, rule) for n, (tier, rule) in enumerate(ordered, 1)]
 
 
+AutoMerge = Literal["none", "low", "medium", "high"]
+
+
+class MergeConfig(BaseModel):
+    """Which changes `ap merge` / `ap run --task --verify --merge` land on the mainline.
+
+    Read like `risk`: from the mainline branch's `.agent-pod.yaml` (plus the global
+    config), so an agent can't widen what it may merge.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    auto: AutoMerge = Field(
+        default="low",
+        examples=["low"],
+        description=(
+            "Highest risk tier merged without a person: a change at or below it is "
+            "squashed onto the mainline, verified again and fast-forwarded; one above "
+            "it is left on its branch. `none` turns auto-merge off."
+        ),
+    )
+    attempts: int = Field(
+        default=3,
+        ge=1,
+        examples=[3],
+        description="Times to re-squash and re-verify when the mainline moves mid-merge.",
+    )
+
+
 class HeadlessConfig(BaseModel):
     """How a harness runs a task unattended (`ap run --task`); set by the agent configs."""
 
@@ -834,6 +863,15 @@ class UserConfig(ProfileConfig):
             "tree or branch has no effect until it is merged."
         ),
     )
+    merge: MergeConfig | None = Field(
+        default=None,
+        examples=[{"auto": "low"}],
+        description=(
+            "Which risk tiers `ap merge` / `--merge` land on the mainline unattended. "
+            "Top level only, and read from the mainline branch's copy of the project "
+            "config, like `risk`."
+        ),
+    )
     profiles: dict[str, ProfileConfig] = Field(
         default_factory=dict,
         examples=[{"fixes": {"agent": "pi", "extra_args": ["--no-approval"]}}],
@@ -850,7 +888,8 @@ class UserConfig(ProfileConfig):
         exists, incl. a `default` profile) overrides per key. Result is a full
         `ProfileConfig` that resolves into a concrete `AgentConfig`.
         """
-        baseline = self.model_dump(exclude_none=True, exclude={"profile", "profiles", "risk"})
+        top_only = {"profile", "profiles", "risk", "merge"}
+        baseline = self.model_dump(exclude_none=True, exclude=top_only)
         return ProfileConfig.model_validate(baseline).merged_with(
             self.profiles.get(name, ProfileConfig())
         )

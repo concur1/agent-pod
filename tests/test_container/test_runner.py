@@ -16,6 +16,7 @@ from agent_pod.container.run_result import (
     CommandResult,
     Finding,
     Findings,
+    MergeResult,
     ReviewResult,
     RiskResult,
     RoundResult,
@@ -1653,7 +1654,15 @@ class TestVerifyLoop:
     """`run_agent(task=..., verify=True)` rounds, with each launch stubbed."""
 
     def _run(
-        self, monkeypatch, tmp_path, verify_statuses, *, task_status="ok", rounds=None, reviews=None
+        self,
+        monkeypatch,
+        tmp_path,
+        verify_statuses,
+        *,
+        task_status="ok",
+        rounds=None,
+        reviews=None,
+        merge=False,
     ):
         _patch_prereqs(monkeypatch, tmp_path)
         monkeypatch.chdir(tmp_path)
@@ -1749,6 +1758,7 @@ class TestVerifyLoop:
                 verify=True,
                 rounds=rounds,
                 review=reviews is not None,
+                merge=merge,
             )
         (run_dir,) = (tmp_path / "state" / "claude" / "dev" / ".runs").iterdir()
         return excinfo.value.code, tasks, json.loads((run_dir / "result.json").read_text())
@@ -1811,7 +1821,7 @@ class TestVerifyLoop:
 class TestRiskAfterTheLoop(TestVerifyLoop):
     """A configured `risk:` is assessed once the loop ends with a passing verify."""
 
-    def _with_risk(self, monkeypatch, tmp_path, verify_statuses):
+    def _with_risk(self, monkeypatch, tmp_path, verify_statuses, merge=False):
         calls = []
 
         def fake_run_risk(**kw):
@@ -1835,7 +1845,7 @@ class TestRiskAfterTheLoop(TestVerifyLoop):
             lambda *a, **k: RiskSetup(RiskConfig(), "main:.agent-pod.yaml", None, assessor),
         )
         monkeypatch.setattr("agent_pod.container.runner.run_risk", fake_run_risk)
-        code, _, result = self._run(monkeypatch, tmp_path, verify_statuses)
+        code, _, result = self._run(monkeypatch, tmp_path, verify_statuses, merge=merge)
         return code, calls, result
 
     def test_assessed_after_a_pass(self, tmp_path, monkeypatch):
@@ -1847,6 +1857,49 @@ class TestRiskAfterTheLoop(TestVerifyLoop):
     def test_not_assessed_when_verify_never_passed(self, tmp_path, monkeypatch):
         code, calls, result = self._with_risk(monkeypatch, tmp_path, ["failed"] * 3)
         assert code == 1 and calls == [] and result["risk"] is None
+
+
+class TestMergeAfterTheLoop(TestRiskAfterTheLoop):
+    """With --merge, a passing run's assessed risk goes to `run_merge`, which sets the exit."""
+
+    def _with_merge(self, monkeypatch, tmp_path, verify_statuses, status):
+        merges = []
+
+        def fake_run_merge(**kw):
+            merges.append(kw)
+            moment = now()
+            return MergeResult(
+                status=status,
+                branch=kw["branch"],
+                source_sha="abc",
+                target="main",
+                tier=kw["risk"].tier,
+                auto="low",
+                started=moment,
+                ended=moment,
+                duration_s=0,
+            )
+
+        monkeypatch.setattr("agent_pod.container.runner.run_merge", fake_run_merge)
+        code, _, result = self._with_risk(monkeypatch, tmp_path, verify_statuses, merge=True)
+        return code, merges, result
+
+    @pytest.mark.parametrize(("status", "code"), [("merged", 0), ("held", 3), ("conflict", 1)])
+    def test_merge_sets_the_exit_code(self, tmp_path, monkeypatch, status, code):
+        exit_code, merges, result = self._with_merge(monkeypatch, tmp_path, ["passed"], status)
+        assert exit_code == code and len(merges) == 1
+        assert merges[0]["verified"].status == "passed"
+        assert result["merge"]["status"] == status
+
+    def test_no_merge_when_verify_never_passed(self, tmp_path, monkeypatch):
+        code, merges, result = self._with_merge(monkeypatch, tmp_path, ["failed"] * 3, "merged")
+        assert code == 1 and merges == [] and result["merge"] is None
+
+    def test_merge_needs_verify(self, tmp_path, monkeypatch, capsys):
+        _patch_prereqs(monkeypatch, tmp_path)
+        with pytest.raises(SystemExit) as excinfo:
+            run_agent("claude", [], session="dev", task="Fix it", merge=True)
+        assert excinfo.value.code == 2 and "--merge runs after --verify" in capsys.readouterr().err
 
 
 class TestContinueArgs:

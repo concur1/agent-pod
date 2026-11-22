@@ -14,7 +14,7 @@ from agent_pod.config import (
 )
 from agent_pod.container import run_agent
 from agent_pod.container.run_result import OUTPUT_LOG, RESULT_FILE, TASK_FILE, find_runs, follow
-from agent_pod.container.runner import review_branch, risk_branch, verify_branch
+from agent_pod.container.runner import merge_branch, review_branch, risk_branch, verify_branch
 from agent_pod.container.session_repo import sidecar_name
 from agent_pod.container.verify import branch_profile_session, list_branches, session_branches
 from agent_pod.log import configure_logging
@@ -248,9 +248,10 @@ def _task_text(args: argparse.Namespace) -> str | None:
     if (getattr(args, "verify", False) or rounds is not None) and task is None:
         print("Error: --verify/--rounds only apply to --task/--task-file runs.", file=sys.stderr)
         raise SystemExit(2)
-    if getattr(args, "review", False) and task is None:
-        print("Error: --review only applies to --task/--task-file runs.", file=sys.stderr)
-        raise SystemExit(2)
+    for flag in ("review", "merge"):
+        if getattr(args, flag, False) and task is None:
+            print(f"Error: --{flag} only applies to --task/--task-file runs.", file=sys.stderr)
+            raise SystemExit(2)
     if rounds is not None and rounds < 1:
         print("Error: --rounds must be at least 1.", file=sys.stderr)
         raise SystemExit(2)
@@ -320,6 +321,7 @@ def _run(args: argparse.Namespace, use_bash: bool, label: str) -> None:
         verify=getattr(args, "verify", False) or getattr(args, "rounds", None) is not None,
         rounds=getattr(args, "rounds", None),
         review=getattr(args, "review", False),
+        merge=getattr(args, "merge", False),
     )
 
 
@@ -391,6 +393,12 @@ def cmd_risk(args: argparse.Namespace) -> None:
     branch, session, eff, agent = _branch_target(args)
     result = risk_branch(agent, session, branch, eff, _review_task(args, session))
     print(result.model_dump_json(indent=2) if args.json else result.tier)
+
+
+def cmd_merge(args: argparse.Namespace) -> None:
+    """`ap merge` — land a session branch on the mainline if its risk tier allows."""
+    branch, session, eff, agent = _branch_target(args)
+    merge_branch(agent, session, branch, eff, _review_task(args, session))
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -739,6 +747,16 @@ def main() -> None:
         ),
     )
     run_parser.add_argument(
+        "--merge",
+        action="store_true",
+        help=(
+            "With --verify: after a passing run (and an approving review, with --review), "
+            "assess the risk and, if its tier is within `merge.auto`, squash the change "
+            "onto the mainline, verify it again and fast-forward. Exits 0 merged, 3 held "
+            "for a person, 1 when the merge failed."
+        ),
+    )
+    run_parser.add_argument(
         "--rounds",
         type=int,
         default=None,
@@ -934,6 +952,33 @@ def main() -> None:
         "--json", action="store_true", help="Print the whole result as JSON instead of the tier."
     )
 
+    merge_parser = subparsers.add_parser(
+        "merge",
+        parents=[_VERBOSE],
+        help="Assess a session branch's risk and, if `merge.auto` allows, land it on the mainline",
+    )
+    merge_parser.add_argument(
+        "session",
+        nargs="?",
+        default=None,
+        help="Session whose agent/<profile>/<session>/main branch to merge.",
+    )
+    merge_parser.add_argument(
+        "--branch", default=None, help="Merge this branch instead of a session's."
+    )
+    merge_parser.add_argument(
+        "--agent",
+        choices=get_all_agent_names(),
+        default=None,
+        help="Agent whose image to re-verify in (default: the profile's `agent`).",
+    )
+    merge_parser.add_argument(
+        "--task-file",
+        metavar="PATH",
+        default=None,
+        help="The task the change was for (default: the session's latest task run, if any).",
+    )
+
     plan_parser = subparsers.add_parser(
         "plan",
         parents=[_VERBOSE, _TARGET_OPTIONS],
@@ -986,6 +1031,8 @@ def main() -> None:
             cmd_review(args)
         elif args.subcommand == "risk":
             cmd_risk(args)
+        elif args.subcommand == "merge":
+            cmd_merge(args)
         else:
             parser.print_help()
 

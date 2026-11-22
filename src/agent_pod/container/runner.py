@@ -32,6 +32,22 @@ from agent_pod.container.egress import (
     sweep_orphan_egress,
 )
 from agent_pod.container.loop import final_exit_code, next_task, stop_reason, total_usage
+from agent_pod.container.merge import (
+    MERGE_DIR,
+    MERGE_FILE,
+    MergeError,
+    advance,
+    base_of,
+    changed_files,
+    hold_reason,
+    merge_exit_code,
+    merge_message,
+    merge_policy,
+    queue_lock,
+    rev,
+    squash,
+    tree,
+)
 from agent_pod.container.review import (
     OUT_CONTAINER,
     REVIEW_CONTAINER,
@@ -62,6 +78,8 @@ from agent_pod.container.run_result import (
     TASK_FILE,
     TIMEOUT_EXIT_CODE,
     DeniedEntry,
+    MergeResult,
+    MergeStatus,
     ReviewResult,
     ReviewStatus,
     RiskMatch,
@@ -110,6 +128,7 @@ from agent_pod.types import (
     STATE_DIR,
     AgentConfig,
     FileMount,
+    MergeConfig,
     ProfileConfig,
     ReviewConfig,
     RiskConfig,
@@ -1087,6 +1106,7 @@ def run_agent(
     verify: bool = False,
     rounds: int | None = None,
     review: bool = False,
+    merge: bool = False,
 ) -> None:
     """Launch an agent under a profile's effective config.
 
@@ -1101,7 +1121,9 @@ def run_agent(
     its next task, up to `rounds` (default `verify.rounds`) rounds in all, and
     the last round's verify sets the exit code. With `review` too, a passing
     verify is followed by an agent review (see `run_review`) whose blocker/major
-    findings are fed back the same way, and only an approval exits 0.
+    findings are fed back the same way, and only an approval exits 0. With
+    `merge` too, a passing run's risk is assessed and, if its tier allows, the
+    change lands on the mainline (see `run_merge`); the merge sets the exit code.
     """
     config = get_effective_agent_config(agent_name, user_cfg)
     if task is not None and not config.headless.args:
@@ -1113,8 +1135,12 @@ def run_agent(
     if review and not verify:
         print("Error: --review runs after --verify; add --verify.", file=sys.stderr)
         raise SystemExit(2)
+    if merge and not verify:
+        print("Error: --merge runs after --verify; add --verify.", file=sys.stderr)
+        raise SystemExit(2)
     reviewer = resolve_reviewer(config.review) if review else None
-    risk = risk_setup(Path.cwd(), config.review, configured_only=not review) if verify else None
+    configured_only = not (review or merge)
+    risk = risk_setup(Path.cwd(), config.review, configured_only) if verify else None
 
     missing = missing_passthrough_envs(config, os.environ)
     if missing:
@@ -1209,9 +1235,21 @@ def run_agent(
                 log_path=run.dir / OUTPUT_LOG,
                 header="\n=== agent-pod: risk ===\n",
             )
+        if merge and run.risk is not None and run.repo is not None:
+            run.merge = run_merge(
+                config=config,
+                cwd=launch.cwd,
+                branch=run.repo.branch,
+                risk=run.risk,
+                verified=run.rounds[-1].verify,
+                out_dir=run.dir / "merge",
+                instance=instance_name,
+            )
     finally:
         if run.rounds:
             _write_result(run, launch, reason)
+    if run.merge is not None:
+        raise SystemExit(merge_exit_code(run.merge))
     raise SystemExit(final_exit_code(run.rounds[-1]))
 
 
@@ -1244,6 +1282,7 @@ class TaskRun:
     rounds: list[RoundResult] = field(default_factory=list)
     repo: EphemeralRepo | None = None
     risk: RiskResult | None = None
+    merge: MergeResult | None = None
 
 
 def _round_task_file(run: TaskRun, round_no: int) -> Path:
@@ -1486,6 +1525,7 @@ def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> No
         verify=last.verify,
         review=last.review,
         risk=run.risk,
+        merge=run.merge,
         rounds=run.rounds,
         stop_reason=reason,
     )
@@ -1506,6 +1546,8 @@ def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> No
         print(_review_line(last.review), file=sys.stderr)
     if run.risk is not None:
         print(_risk_line(run.risk), file=sys.stderr)
+    if run.merge is not None:
+        print(_merge_line(run.merge), file=sys.stderr)
     print(f"Result: {run.dir / RESULT_FILE}", file=sys.stderr)
 
 
@@ -1600,6 +1642,21 @@ def verify_branch(
 ) -> None:
     """`ap verify`: run the profile's checks on `branch`; exits with the verify result."""
     config = get_effective_agent_config(agent_name, user_cfg)
+    _require_verify(config, agent_name)
+    sweep_orphan_egress(container_running)
+    result = run_verify(
+        config=config,
+        cwd=Path.cwd(),
+        branch=branch,
+        out_dir=verify_dir_for(agent_state_dir(agent_name, session)),
+        instance=get_instance_name(config, session),
+        resource_args=resource_args(config),
+    )
+    raise SystemExit(verify_exit_code(result))
+
+
+def _require_verify(config: AgentConfig, agent_name: str) -> None:
+    """Exit 2 unless `config` has verify commands and its image is built."""
     if not config.verify.commands:
         print(f"Error: {NO_COMMANDS}.", file=sys.stderr)
         raise SystemExit(2)
@@ -1611,16 +1668,6 @@ def verify_branch(
         raise SystemExit(2)
     if config.network.mode == "allowlist":
         ensure_egress_image()
-    sweep_orphan_egress(container_running)
-    result = run_verify(
-        config=config,
-        cwd=Path.cwd(),
-        branch=branch,
-        out_dir=verify_dir_for(agent_state_dir(agent_name, session)),
-        instance=get_instance_name(config, session),
-        resource_args=resource_args(config),
-    )
-    raise SystemExit(verify_exit_code(result))
 
 
 @dataclass(frozen=True)
@@ -1854,6 +1901,12 @@ def _risk_line(risk: RiskResult) -> str:
     return f"Risk {risk.tier}{detail}{problem}"
 
 
+def _mainline_config(cwd: Path) -> tuple[str | None, dict | None]:
+    """(mainline branch, its committed .agent-pod.yaml); RiskError if unreadable."""
+    mainline = _mainline_branch(cwd)
+    return mainline, committed_config(cwd, mainline) if mainline else None
+
+
 def load_risk_rules(cwd: Path) -> tuple[RiskConfig, str]:
     """The risk rules from the global config and the mainline's committed config.
 
@@ -1861,8 +1914,7 @@ def load_risk_rules(cwd: Path) -> tuple[RiskConfig, str]:
         RiskError: If either can't be read.
     """
     global_cfg = get_global_user_config()
-    mainline = _mainline_branch(cwd)
-    main_config = committed_config(cwd, mainline) if mainline else None
+    mainline, main_config = _mainline_config(cwd)
     sources = [f"{mainline}:{CONFIG_NAME}"] if main_config is not None else []
     if global_cfg.risk is not None:
         sources.insert(0, "global config")
@@ -1997,3 +2049,190 @@ def risk_branch(
     )
     print(f"Result: {out_dir / RISK_FILE}", file=sys.stderr)
     return result
+
+
+def load_merge_policy(cwd: Path) -> MergeConfig:
+    """The merge policy from the global config and the mainline's committed config."""
+    global_cfg = get_global_user_config()
+    try:
+        _, main_config = _mainline_config(cwd)
+    except RiskError as error:
+        raise MergeError(str(error)) from None
+    global_merge = global_cfg.merge.model_dump(exclude_unset=True) if global_cfg.merge else None
+    return merge_policy(global_merge, main_config)
+
+
+def _merge_line(merge: MergeResult) -> str:
+    commit = f" as {merge.commit[:12]}" if merge.status == "merged" and merge.commit else ""
+    detail = f": {merge.message}" if merge.message else ""
+    return f"Merge {merge.status} into {merge.target or '?'}{commit} (risk {merge.tier}){detail}"
+
+
+@dataclass
+class Landing:
+    """How far one merge got: the last attempt's mainline tip, commit and verify."""
+
+    attempts: int = 0
+    onto: str | None = None
+    commit: str | None = None
+    verify: VerifyResult | None = None
+
+
+def _land(
+    *,
+    config: AgentConfig,
+    cwd: Path,
+    branch: str,
+    risk: RiskResult,
+    verified: VerifyResult | None,
+    out_dir: Path,
+    instance: str,
+    target: str | None,
+    policy: MergeConfig,
+    landing: Landing,
+) -> tuple[MergeStatus, str | None]:
+    """Squash, re-verify and fast-forward under the queue lock; (status, message)."""
+    if target is None:
+        raise MergeError("no main or master branch to merge into")
+    if risk.status != "assessed" or risk.sha is None:
+        return "held", f"the risk assessment is unusable ({risk.message or risk.status})"
+    base = base_of(cwd, target, risk.sha)
+    reason = hold_reason(risk.tier, policy.auto, changed_files(cwd, base, risk.sha))
+    if reason is not None:
+        return "held", reason
+    message = merge_message(cwd, base, risk.sha, branch, risk.tier)
+    with queue_lock(cwd):
+        for attempt in range(1, policy.attempts + 1):
+            landing.attempts = attempt
+            landing.onto = rev(cwd, target)
+            landing.commit = squash(cwd, landing.onto, risk.sha, message)
+            if landing.commit is None:
+                return "conflict", f"{branch} conflicts with {target} at {landing.onto[:12]}"
+            already = (
+                verified is not None
+                and verified.status == "passed"
+                and verified.sha == risk.sha
+                and tree(cwd, landing.commit) == tree(cwd, risk.sha)
+            )
+            landing.verify = (
+                verified
+                if already
+                else run_verify(
+                    config=config,
+                    cwd=cwd,
+                    branch=branch,
+                    out_dir=out_dir / f"verify-{attempt}",
+                    instance=instance,
+                    resource_args=resource_args(config),
+                    sha=landing.commit,
+                )
+            )
+            if landing.verify.status != "passed":
+                return "verify_failed", f"verify {landing.verify.status} on top of {target}"
+            if advance(cwd, target, landing.onto, landing.commit):
+                return "merged", None
+            print(f"merge: {target} moved; squashing again", file=sys.stderr)
+    return "error", f"{target} kept moving: gave up after {policy.attempts} attempts"
+
+
+def run_merge(
+    *,
+    config: AgentConfig,
+    cwd: Path,
+    branch: str,
+    risk: RiskResult,
+    verified: VerifyResult | None,
+    out_dir: Path,
+    instance: str,
+) -> MergeResult:
+    """Land the assessed commit on the mainline if its tier allows; merge.json → `out_dir`.
+
+    `verified`: a passing verify of that commit, reused when squashing it onto the
+    mainline leaves its tree unchanged.
+    """
+    started = now()
+    target = _mainline_branch(cwd)
+    landing = Landing()
+    auto = "none"
+    try:
+        policy = load_merge_policy(cwd)
+        auto = policy.auto
+        status, message = _land(
+            config=config,
+            cwd=cwd,
+            branch=branch,
+            risk=risk,
+            verified=verified,
+            out_dir=out_dir,
+            instance=instance,
+            target=target,
+            policy=policy,
+            landing=landing,
+        )
+    except MergeError as error:
+        status, message = "error", str(error)
+    ended = now()
+    result = MergeResult(
+        status=status,
+        branch=branch,
+        source_sha=risk.sha,
+        target=target,
+        onto=landing.onto,
+        commit=landing.commit,
+        tier=risk.tier,
+        auto=auto,
+        attempts=landing.attempts,
+        verify=landing.verify,
+        message=message,
+        started=started,
+        ended=ended,
+        duration_s=round((ended - started).total_seconds(), 1),
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / MERGE_FILE).write_text(result.model_dump_json(indent=2) + "\n")
+    print(_merge_line(result), file=sys.stderr)
+    return result
+
+
+def merge_branch(
+    agent_name: str,
+    session: str,
+    branch: str,
+    user_cfg: ProfileConfig | None = None,
+    task: str | None = None,
+) -> None:
+    """`ap merge`: assess `branch`'s risk and land it if the tier allows; exits with the merge."""
+    config = get_effective_agent_config(agent_name, user_cfg)
+    _require_verify(config, agent_name)
+    cwd = Path.cwd()
+    setup = risk_setup(cwd, config.review)
+    assert setup is not None
+    mainline = _mainline_branch(cwd)
+    try:
+        base = base_of(cwd, mainline, branch) if mainline else None
+    except MergeError:
+        base = None
+    sweep_orphan_egress(container_running)
+    out_dir = agent_state_dir(agent_name, session) / MERGE_DIR / stamp(now())
+    risk = run_risk(
+        setup=setup,
+        cwd=cwd,
+        branch=branch,
+        base=base,
+        task=task,
+        verify=None,
+        dirs=ReviewDirs(out_dir / "risk"),
+        session=session,
+        log_path=out_dir / OUTPUT_LOG,
+    )
+    result = run_merge(
+        config=config,
+        cwd=cwd,
+        branch=branch,
+        risk=risk,
+        verified=None,
+        out_dir=out_dir,
+        instance=get_instance_name(config, session),
+    )
+    print(f"Result: {out_dir / MERGE_FILE}", file=sys.stderr)
+    raise SystemExit(merge_exit_code(result))

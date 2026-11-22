@@ -71,6 +71,10 @@
 # risk:
 #   high: [anything that touches security: authentication, secrets, permissions]
 #   low: [documentation and tests-only changes]
+# Which risk tiers `ap merge` / `--merge` land on the mainline without you
+# (default low; none turns it off). Also read from the mainline's copy.
+# merge:
+#   auto: low
 
 # profiles:
 #   readonly:

@@ -235,8 +235,8 @@ in `output.log` under `=== agent-pod: review (round n) ===`.
 
 Before work is merged, `ap` can have an agent judge how risky a change is —
 `low`, `medium` or `high` — against rules your project writes in plain
-language. For now the tier is recorded; later the merge queue will use it to
-decide between merging automatically, opening a PR, or requiring your review.
+language. The tier is recorded, and [`ap merge`](#merge-low-risk-changes)
+uses it to decide what lands on `main` without you.
 
 ```yaml title=".agent-pod.yaml"
 risk:
@@ -287,6 +287,56 @@ How the tier is decided:
   says to judge what the change does, not what it says about itself, and a
   different model than the implementer's helps — but treat `high` as "a
   person decides".
+
+## Merge low-risk changes
+
+`ap` can land a change on your mainline by itself when its risk tier is low
+enough, and leave the rest on their branches for you.
+
+```yaml title=".agent-pod.yaml"
+merge:
+  auto: low        # (1)!
+```
+
+1. The highest tier merged without you: `low` (the default), `medium`, `high`,
+   or `none` to turn it off. Like `risk:`, it's read from `main`'s committed
+   `.agent-pod.yaml` (plus your global config), so an agent can't widen it.
+
+```sh
+ap run --task-file fix.md --verify --merge     # (1)!
+ap merge crisp-lamp                            # (2)!
+```
+
+1. After the run passes (and, with `--review`, the review approves), the risk
+   is assessed and the change merged if its tier allows. The merge sets the
+   exit code and lands in `result.json` as `merge`.
+2. The same for a branch that's already there: assess its risk, then merge.
+   The result goes to `merge.json` under the session's `.merge/` folder.
+
+```text
+Risk low (rule 6: documentation, comments and tests-only changes)
+Merge merged into main as 3f9c2a1b7d40 (risk low)
+```
+
+How a change lands:
+
+- **Held for you** when its tier is above `merge.auto`, the assessment was
+  unusable, or the change edits `.agent-pod.yaml` — the file holding the
+  merge and risk policy is never changed unattended. `ap` exits 3 and the
+  branch stays as it is.
+- **One commit per merge.** The assessed commit (not whatever the branch
+  points at later) is squashed onto the current tip of `main`, so `git revert`
+  undoes the whole change. A single commit keeps its message; several are
+  listed. Trailers record the branch, the source commit and the tier.
+- **Verified again on top of `main`.** The squashed commit runs
+  `verify.commands` like `ap verify`; the run's own verify is reused only when
+  squashing left the tree unchanged. A failing check or a conflict leaves
+  `main` alone and exits 1.
+- **One merge at a time.** A lock in the repo's git dir queues concurrent `ap`
+  runs. `main` is fast-forwarded in the worktree that has it checked out, so
+  your files update with it; local changes in the way stop the merge with a
+  message instead. If `main` moved meanwhile, the merge starts over, up to
+  `merge.attempts` times (default 3).
 
 ## Set limits
 

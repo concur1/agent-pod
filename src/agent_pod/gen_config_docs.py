@@ -20,6 +20,7 @@ from pydantic.fields import FieldInfo
 from agent_pod.types import (
     FileMount,
     FlakeOverrides,
+    MergeConfig,
     NetworkOverrides,
     PassthroughEnv,
     ReviewOverrides,
@@ -61,6 +62,13 @@ GROUPS: list[tuple[str, str, type[BaseModel]]] = [
         "read from the mainline branch's committed `.agent-pod.yaml` (and the global "
         "config), never from a working tree or an agent's branch.",
         RiskConfig,
+    ),
+    (
+        "`merge` entries",
+        "`merge` sets which risk tiers `ap merge` / `ap run --task --verify --merge` land "
+        "on the mainline without a person. Like `risk`, it is read from the mainline "
+        "branch's committed `.agent-pod.yaml` (and the global config).",
+        MergeConfig,
     ),
     (
         "`verify` entries",

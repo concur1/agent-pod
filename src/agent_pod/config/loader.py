@@ -152,6 +152,7 @@ _NON_AGENT_KEYS = {
     "profile",
     "profiles",
     "risk",
+    "merge",
 }
 
 

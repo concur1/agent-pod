@@ -163,6 +163,26 @@ class RiskResult(BaseModel):
     egress_denied: list[DeniedEntry] = []
 
 
+MergeStatus = Literal["merged", "held", "conflict", "verify_failed", "error"]
+
+
+class MergeResult(BaseModel):
+    status: MergeStatus
+    branch: str
+    source_sha: str | None  # the assessed commit that was merged
+    target: str | None  # the mainline branch
+    onto: str | None = None  # its tip the change was squashed onto
+    commit: str | None = None  # the squashed commit (on the mainline when merged)
+    tier: Tier
+    auto: str
+    attempts: int = 0
+    verify: VerifyResult | None = None
+    message: str | None = None
+    started: datetime
+    ended: datetime
+    duration_s: float
+
+
 class ReviewResult(BaseModel):
     status: ReviewStatus
     branch: str
@@ -216,6 +236,7 @@ class RunResult(BaseModel):
     verify: VerifyResult | None = None
     review: ReviewResult | None = None
     risk: RiskResult | None = None
+    merge: MergeResult | None = None
     rounds: list[RoundResult] = []
     stop_reason: StopReason | None = None
 
