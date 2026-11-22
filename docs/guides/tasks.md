@@ -76,6 +76,62 @@ Each run gets `.runs/<UTC timestamp>/` in its session's state dir:
   failed.
 - `usage` comes from claude's final report; other agents don't provide one.
 
+## Verify the result
+
+Don't take the agent's word that the tests pass: declare the project's checks
+and let `ap` run them itself.
+
+```yaml title=".agent-pod.yaml"
+verify:
+  commands:          # (1)!
+    - make check
+    - make test
+  timeout: 30m       # (2)!
+```
+
+1. Run in order, each in the repo root. Every command runs, even after one
+   fails; verify passes only if all exit 0. Profiles can override the list.
+2. For the whole verify run; default `30m`, `0` means none.
+
+```sh
+ap run --task "Fix the flaky test" --verify   # (1)!
+ap verify crisp-lamp                          # (2)!
+ap verify --branch agent/fixes/crisp-lamp/main
+```
+
+1. Verify straight after a successful task; `ap` then exits `1` if verify
+   failed (`124` on its timeout), and `result.json` gets a `verify` section.
+2. Any session's `agent/<profile>/<session>/main` branch, at any time; results
+   go to `.verify/<UTC timestamp>/` in the session's state dir.
+
+```text
+verify: make check … ok (14s)
+verify: make test … exit 2 (31s)
+Verify failed: agent/fixes/crisp-lamp/main
+```
+
+What verify trusts and what it doesn't:
+
+- **The commands come from your config**, never the agent's branch — an
+  agent can't change what gets run by editing `.agent-pod.yaml`.
+- **The code is the branch's committed tree**, exported with `git archive`
+  from your repo: no `.git`, uncommitted work, hooks or agent state reach the
+  container. Checks that need git history won't work.
+- **The verdict is the exit code podman reports** for each command, not
+  anything the checked code prints or writes.
+- **It runs in the profile's image** with the same network posture and
+  allowlist as the agent (integration tests may need the hosts the agent
+  used) and the same `resources` limits, but no mounts besides the source,
+  no `passthrough_envs` and no settings. A missing tool exits `127`; add it to
+  `extra_packages`.
+- It proves the branch's own checks pass, not that they're meaningful: an
+  agent can still weaken a test or the Makefile, so review those changes.
+
+`verify.json` (and the `verify` section of `result.json`) records `status`
+(`passed`, `failed`, `timeout`, `skipped` when the branch has no commits, or
+`error`), the `sha` checked, and each command's `exit_code` and duration;
+`verify.log` holds their output.
+
 ## Set limits
 
 ```yaml title=".agent-pod.yaml"

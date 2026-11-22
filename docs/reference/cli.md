@@ -12,6 +12,7 @@ The reference for the `ap` command: commands, options, and supported agents.
 |---|---|
 | `run [profile]` | Build the image and launch the agent under a profile; with `--task`/`--task-file`, run it unattended (see [Run an agent on a task](../guides/tasks.md)) |
 | `logs [session]` | Show a headless task's output (the latest run, or that session's); `-f` keeps streaming until it finishes, `--raw` skips rendering claude's JSON events |
+| `verify [session]` | Run the config's `verify.commands` on the session's `agent/<profile>/<session>/main` branch (or `--branch B`) in a container without the agent; exits 0 when all pass, 1 on failure, 124 on timeout (see [Verify the result](../guides/tasks.md#verify-the-result)) |
 | `shell [profile]` | Same build, but replace the agent entrypoint with an interactive bash shell. When session containers are open it lists them and attaches to the picked one instead. |
 | `build <agent>` | Build the container image without running it |
 | `init` | Interactively generate a user config file from the model's options |
@@ -66,6 +67,9 @@ profiles:                 # (2)!
   agent's exit code (124 on timeout). `ap`'s own messages go to stderr.
 - `--timeout DURATION` — time limit for `--task` (`30s`, `45m`, `2h`; `0` for
   none); defaults to the config's `task_timeout`, else 60m.
+- `--verify` — after a successful `--task`, run `ap verify` on the session
+  branch; its result goes into `result.json` and a failed verify sets the exit
+  code.
 - `--context-file HOST_PATH[:NAME]` — mount a file into the agent and
   reference it from the generated instructions. Repeatable. This is sugar for
   a `files:` entry with `context: true` — the generic form, which behaves

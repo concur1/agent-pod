@@ -25,7 +25,7 @@ def _fake_run(calls, load_ref=None):
 
     Records commands into `calls`; `podman load` reports `load_ref`; `podman
     image exists` returns non-zero so the build never short-circuits on a stale
-    hash-skip unless a test overrides `_image_exists`. Dockerfiles passed to
+    hash-skip unless a test overrides `image_exists`. Dockerfiles passed to
     `podman build -f <tmpfile>` are captured into the returned `dockerfiles`
     list (the temp file is unlinked right after the subprocess returns).
     """
@@ -355,11 +355,11 @@ class TestBuildImage:
         monkeypatch.setattr("agent_pod.container.builder.subprocess.run", fake_run)
 
         # First build records the hash with the image present.
-        monkeypatch.setattr("agent_pod.container.builder._image_exists", lambda tag: True)
+        monkeypatch.setattr("agent_pod.container.builder.image_exists", lambda tag: True)
         build_image("pi", config)
         # The image is then gone (e.g. pruned); even though the hash matches the
         # recorded one, the build must run again.
-        monkeypatch.setattr("agent_pod.container.builder._image_exists", lambda tag: False)
+        monkeypatch.setattr("agent_pod.container.builder.image_exists", lambda tag: False)
         build_image("pi", config)
         # Both runs actually invoked the podman build step (the second despite a
         # matching recorded hash).
@@ -368,7 +368,7 @@ class TestBuildImage:
     def test_changed_inputs_force_rebuild(self, monkeypatch, tmp_path):
         cache_dir = tmp_path / "cache"
         monkeypatch.setattr("agent_pod.container.builder.CACHE_DIR", cache_dir)
-        monkeypatch.setattr("agent_pod.container.builder._image_exists", lambda tag: True)
+        monkeypatch.setattr("agent_pod.container.builder.image_exists", lambda tag: True)
         config = self._config(tmp_path, agent="pi")
 
         calls = []
@@ -571,7 +571,7 @@ class TestBuildImage:
         )
         cache_dir = tmp_path / "cache"
         monkeypatch.setattr("agent_pod.container.builder.CACHE_DIR", cache_dir)
-        monkeypatch.setattr("agent_pod.container.builder._image_exists", lambda tag: True)
+        monkeypatch.setattr("agent_pod.container.builder.image_exists", lambda tag: True)
         calls = []
         fake_run, _ = _fake_run(calls, load_ref="agent-pod/pi:spike")
         monkeypatch.setattr("agent_pod.container.builder.subprocess.run", fake_run)

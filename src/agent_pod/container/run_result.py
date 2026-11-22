@@ -28,6 +28,7 @@ _STAMP = "%Y%m%dT%H%M%SZ"
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x9b]")
 
 Status = Literal["ok", "failed", "timeout", "interrupted"]
+VerifyStatus = Literal["passed", "failed", "timeout", "skipped", "error"]
 
 
 class BranchResult(BaseModel):
@@ -50,6 +51,26 @@ class Usage(BaseModel):
     num_turns: int | None = None
 
 
+class CommandResult(BaseModel):
+    command: str
+    exit_code: int | None  # None: not run, the verify timeout came first
+    duration_s: float
+
+
+class VerifyResult(BaseModel):
+    status: VerifyStatus
+    branch: str
+    sha: str | None
+    started: datetime
+    ended: datetime
+    duration_s: float
+    timeout_s: int
+    log_file: str
+    commands: list[CommandResult]
+    message: str | None = None
+    egress_denied: list[DeniedEntry] = []
+
+
 class RunResult(BaseModel):
     status: Status
     exit_code: int | None
@@ -65,10 +86,15 @@ class RunResult(BaseModel):
     branches: dict[str, BranchResult]
     egress_denied: list[DeniedEntry]
     usage: Usage | None = None
+    verify: VerifyResult | None = None
+
+
+def stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime(_STAMP)
 
 
 def run_dir_for(state_dir: Path, started: datetime) -> Path:
-    return state_dir / RUNS_DIR / started.astimezone(UTC).strftime(_STAMP)
+    return state_dir / RUNS_DIR / stamp(started)
 
 
 def substitute_task(args: list[str], task: str) -> list[str]:

@@ -1,5 +1,6 @@
 """Tests for CLI module."""
 
+import subprocess
 import sys
 from argparse import Namespace
 from pathlib import Path
@@ -880,6 +881,10 @@ class TestRunTask:
         (project / "t.md").write_text("Line one\nLine two\n")
         assert self._main("run", "--task-file", "t.md")["task"] == "Line one\nLine two\n"
 
+    def test_verify_reaches_the_runner(self, project):
+        assert self._main("run", "--task", "t", "--verify")["verify"] is True
+        assert self._main("run", "--task", "t")["verify"] is False
+
     def test_interactive_run_has_no_task(self, project):
         kwargs = self._main("run")
         assert kwargs["task"] is None and kwargs["timeout"] is None
@@ -891,6 +896,7 @@ class TestRunTask:
             (["--task-file", "missing.md"], "cannot read --task-file"),
             (["--task", "t", "--timeout", "soon"], "--timeout"),
             (["--timeout", "5m"], "only applies to --task"),
+            (["--verify"], "--verify only applies to --task"),
         ],
     )
     def test_invalid_input_exits_2(self, project, capsys, argv, message):
@@ -948,3 +954,45 @@ class TestLogs:
             main()
         assert exc.value.code == 1
         assert "no task runs found for session 'nope'" in capsys.readouterr().err
+
+
+class TestVerifyCommand:
+    """`ap verify` branch resolution."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (tmp_path / ".agent-pod.yaml").write_text("agent: pi\nprofiles:\n  fixes: {}\n")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        for branch in ("agent/fixes/dev/main", "agent/fixes/two/main", "agent/default/two/main"):
+            subprocess.run(["git", "branch", branch], check=True)
+        return tmp_path
+
+    def _main(self, *argv):
+        with (
+            patch.object(sys, "argv", ["ap", "verify", *argv]),
+            patch("agent_pod.cli.verify_branch") as verify,
+        ):
+            main()
+        return verify.call_args.args
+
+    def test_session_resolves_to_its_branch_and_profile(self, project):
+        agent, session, branch, _ = self._main("dev")
+        assert (agent, session, branch) == ("pi", "dev", "agent/fixes/dev/main")
+
+    def test_explicit_branch(self, project):
+        _, session, branch, _ = self._main("--branch", "main")
+        assert (session, branch) == ("default", "main")
+
+    @pytest.mark.parametrize(
+        ("argv", "message"),
+        [([], "give a session"), (["nope"], "no agent/<profile>/nope"), (["two"], "--branch")],
+    )
+    def test_unresolvable_exits_2(self, project, capsys, argv, message):
+        with pytest.raises(SystemExit) as excinfo:
+            self._main(*argv)
+        assert excinfo.value.code == 2
+        assert message in capsys.readouterr().err

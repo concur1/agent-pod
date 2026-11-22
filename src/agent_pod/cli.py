@@ -14,7 +14,9 @@ from agent_pod.config import (
 )
 from agent_pod.container import run_agent
 from agent_pod.container.run_result import OUTPUT_LOG, RESULT_FILE, find_runs, follow
+from agent_pod.container.runner import verify_branch
 from agent_pod.container.session_repo import sidecar_name
+from agent_pod.container.verify import branch_profile_session, list_branches, session_branches
 from agent_pod.log import configure_logging
 from agent_pod.types import (
     DEFAULT_PROFILE,
@@ -242,6 +244,9 @@ def _task_text(args: argparse.Namespace) -> str | None:
     if task is not None and not task.strip():
         print("Error: the task is empty.", file=sys.stderr)
         raise SystemExit(2)
+    if getattr(args, "verify", False) and task is None:
+        print("Error: --verify only applies to --task/--task-file runs.", file=sys.stderr)
+        raise SystemExit(2)
     timeout = getattr(args, "timeout", None)
     if timeout is not None:
         if task is None:
@@ -305,6 +310,7 @@ def _run(args: argparse.Namespace, use_bash: bool, label: str) -> None:
         user_cfg=eff,
         task=task,
         timeout=getattr(args, "timeout", None),
+        verify=getattr(args, "verify", False),
     )
 
 
@@ -322,6 +328,33 @@ def cmd_logs(args: argparse.Namespace) -> None:
         follow(run / OUTPUT_LOG, finished, sys.stdout, raw=args.raw)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
+
+
+def _session_branch(cwd: Path, session: str) -> str:
+    """The one `agent/<profile>/<session>/main` branch in the repo at `cwd`."""
+    matches = session_branches(list_branches(cwd), session)
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        print(f"Error: no agent/<profile>/{session}/main branch in this repo.", file=sys.stderr)
+    else:
+        print(
+            f"Error: session '{session}' has several branches: {', '.join(matches)}. "
+            "Pick one with --branch.",
+            file=sys.stderr,
+        )
+    raise SystemExit(2)
+
+
+def cmd_verify(args: argparse.Namespace) -> None:
+    """`ap verify` — run the profile's `verify.commands` on a session branch."""
+    if args.session is None and args.branch is None:
+        print("Error: give a session or --branch to verify.", file=sys.stderr)
+        raise SystemExit(2)
+    branch = args.branch or _session_branch(Path.cwd(), args.session)
+    profile, session = branch_profile_session(branch) or (None, "default")
+    _, eff = _effective_user_config(get_user_config(), profile)
+    verify_branch(_resolve_agent(args.agent, eff, "verify"), session, branch, eff)
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -651,6 +684,15 @@ def main() -> None:
         help="Time limit for --task (e.g. 45m, 2h; 0 for none). Default: `task_timeout`, else 60m.",
     )
 
+    run_parser.add_argument(
+        "--verify",
+        action="store_true",
+        help=(
+            "After a successful --task, run `verify.commands` on the session branch "
+            "(see `ap verify`); a failed verify sets the exit code."
+        ),
+    )
+
     shell_parser = subparsers.add_parser(
         "shell",
         parents=[_VERBOSE, _RUN_OPTIONS],
@@ -761,6 +803,27 @@ def main() -> None:
         "--raw", action="store_true", help="Show the raw log (claude's JSON events unrendered)."
     )
 
+    verify_parser = subparsers.add_parser(
+        "verify",
+        parents=[_VERBOSE],
+        help="Run the configured checks on a session branch in a container without the agent",
+    )
+    verify_parser.add_argument(
+        "session",
+        nargs="?",
+        default=None,
+        help="Session whose agent/<profile>/<session>/main branch to verify.",
+    )
+    verify_parser.add_argument(
+        "--branch", default=None, help="Verify this branch instead of a session's."
+    )
+    verify_parser.add_argument(
+        "--agent",
+        choices=get_all_agent_names(),
+        default=None,
+        help="Agent whose image to run the checks in (default: the profile's `agent`).",
+    )
+
     plan_parser = subparsers.add_parser(
         "plan",
         parents=[_VERBOSE, _TARGET_OPTIONS],
@@ -807,6 +870,8 @@ def main() -> None:
             cmd_sessions(args)
         elif args.subcommand == "logs":
             cmd_logs(args)
+        elif args.subcommand == "verify":
+            cmd_verify(args)
         else:
             parser.print_help()
 

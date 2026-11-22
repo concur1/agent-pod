@@ -38,8 +38,9 @@ its contents are acted on or moved elsewhere.
 
 ## Next work (see `todo.md` → "Roadmap: software factory")
 
-Next roadmap items, in order: verify step (agent-less container runs the
-project's checks on the session branch), implement→verify loop, reviewer
+The verify step is built (`ap verify`, `ap run --task --verify`,
+`container/verify.py`); `scripts/check-verify.sh` still has to pass on the
+user's host. Next roadmap items, in order: implement→verify loop, reviewer
 profile, risk gating, auto-merge + merge queue, host-side delivery, intake,
 orchestrator, observability.
 

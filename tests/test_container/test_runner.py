@@ -27,6 +27,7 @@ from agent_pod.types import (
     PassthroughEnv,
     ProfileConfig,
     ResourcesConfig,
+    VerifyOverrides,
 )
 
 
@@ -1555,6 +1556,25 @@ class TestRunAgentTask:
             run_agent("pi", [], task="t")
         assert excinfo.value.code == 2
         assert "no headless mode" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("cfg", "message"),
+        [
+            (ProfileConfig(ephemeral=False), "verify.commands"),
+            (
+                ProfileConfig(ephemeral=False, verify=VerifyOverrides(commands=["true"])),
+                "needs an ephemeral session",
+            ),
+        ],
+    )
+    def test_verify_is_refused_without_commands_or_branch(
+        self, tmp_path, monkeypatch, capsys, cfg, message
+    ):
+        code, captured, _ = self._run(
+            monkeypatch, tmp_path, lambda log: (0, False), task="t", user_cfg=cfg, verify=True
+        )
+        assert code == 2 and "command" not in captured
+        assert message in capsys.readouterr().err
 
     def test_resource_limits_reach_podman(self, tmp_path, monkeypatch):
         cfg = ProfileConfig(

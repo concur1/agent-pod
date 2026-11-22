@@ -168,6 +168,33 @@ class ResourcesConfig(BaseModel):
     )
 
 
+_VERIFY_COMMANDS_DOC = (
+    "Shell commands `ap verify` runs, in order, on a fresh export of the session "
+    "branch in a container without the agent (e.g. `make check`, `make test`). "
+    "Every command runs; verify passes only if all exit 0. Read from the host's "
+    "config, never from the agent's branch. Unset: `ap verify` refuses to run."
+)
+_VERIFY_TIMEOUT_DOC = "Time limit for the whole verify run (`30s`, `45m`, `2h`; `0` for none)."
+
+
+class VerifyConfig(BaseModel):
+    """The checks `ap verify` / `ap run --task --verify` gate a session branch on."""
+
+    commands: list[str] = Field(default_factory=list, description=_VERIFY_COMMANDS_DOC)
+    timeout: Duration = Field(default="30m", description=_VERIFY_TIMEOUT_DOC)
+
+
+class VerifyOverrides(BaseModel):
+    """All-optional mirror of VerifyConfig so user configs can override any subset."""
+
+    commands: list[str] | None = Field(
+        default=None, examples=[["make check", "make test"]], description=_VERIFY_COMMANDS_DOC
+    )
+    timeout: Duration | None = Field(
+        default=None, examples=["30m"], description=_VERIFY_TIMEOUT_DOC
+    )
+
+
 class HeadlessConfig(BaseModel):
     """How a harness runs a task unattended (`ap run --task`); set by the agent configs."""
 
@@ -429,6 +456,10 @@ class AgentConfig(BaseModel):
         default="60m",
         description="Time limit for `ap run --task`; `0` means none.",
     )
+    verify: VerifyConfig = Field(
+        default_factory=VerifyConfig,
+        description="Checks a session branch is verified with (see VerifyConfig).",
+    )
 
     @property
     def allowed_hosts(self) -> list[str]:
@@ -628,6 +659,14 @@ class ProfileConfig(BaseModel):
         description=(
             "Sandbox egress (see NetworkConfig). `mode` and `allow` override "
             "separately, so a profile can switch `mode` and keep the top-level `allow`."
+        ),
+    )
+    verify: VerifyOverrides | None = Field(
+        default=None,
+        examples=[{"commands": ["make check", "make test"]}],
+        description=(
+            "Checks `ap verify` runs on a session branch (see VerifyConfig). "
+            "`commands` and `timeout` override separately."
         ),
     )
 

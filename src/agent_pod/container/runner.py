@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from agent_pod.config import get_effective_agent_config
-from agent_pod.container.builder import build_image, ensure_egress_image
+from agent_pod.container.builder import build_image, ensure_egress_image, image_exists
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
 from agent_pod.container.egress import (
     DENIED_DIR_CONTAINER,
@@ -38,6 +38,7 @@ from agent_pod.container.run_result import (
     TIMEOUT_EXIT_CODE,
     DeniedEntry,
     RunResult,
+    VerifyResult,
     branch_results,
     now,
     parse_usage,
@@ -60,6 +61,12 @@ from agent_pod.container.session_repo import (
     session_dir_for,
     sidecar_name,
     start_sidecar,
+)
+from agent_pod.container.verify import (
+    NO_COMMANDS,
+    run_verify,
+    verify_dir_for,
+    verify_exit_code,
 )
 from agent_pod.skills import load_skill
 from agent_pod.types import (
@@ -986,6 +993,7 @@ def run_agent(
     user_cfg: ProfileConfig | None = None,
     task: str | None = None,
     timeout: str | None = None,
+    verify: bool = False,
 ) -> None:
     """Launch an agent under a profile's effective config.
 
@@ -995,10 +1003,15 @@ def run_agent(
     `task`, the agent runs it unattended (no TTY, output to the run folder's
     log, killed after `timeout` or the config's `task_timeout`), and a
     `result.json` is written; the exit code is the agent's, or 124 on timeout.
+    With `verify` too, a successful task's branch is then verified (see
+    `run_verify`) and a failed verify sets the exit code.
     """
     config = get_effective_agent_config(agent_name, user_cfg)
     if task is not None and not config.headless.args:
         print(f"Error: agent '{agent_name}' has no headless mode for --task.", file=sys.stderr)
+        raise SystemExit(2)
+    if verify and not config.verify.commands:
+        print(f"Error: {NO_COMMANDS}.", file=sys.stderr)
         raise SystemExit(2)
 
     missing = missing_passthrough_envs(config, os.environ)
@@ -1072,6 +1085,12 @@ def run_agent(
             f"Error: branch '{ephemeral_repo.namespace}' (from an older agent-pod) blocks this "
             f"session's '{ephemeral_repo.namespace}/*' branches. Merge or rename it first, e.g. "
             f"`git branch -m {ephemeral_repo.namespace} {ephemeral_repo.namespace}-old`.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if verify and ephemeral_repo is None:
+        print(
+            "Error: --verify needs an ephemeral session (a git repo, not --no-ephemeral).",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -1167,6 +1186,16 @@ def run_agent(
             finish_session(cwd, instance_name, ephemeral_repo, watcher)
         if egress is not None:
             _finish_egress(egress)
+        verified = None
+        if verify and run_dir is not None and ephemeral_repo is not None and outcome == (0, False):
+            verified = run_verify(
+                config=config,
+                cwd=cwd,
+                branch=ephemeral_repo.branch,
+                out_dir=run_dir,
+                instance=instance_name,
+                resource_args=resource_args(config),
+            )
         if run_dir is not None:
             _write_result(
                 run_dir,
@@ -1174,9 +1203,10 @@ def run_agent(
                 ephemeral_repo,
                 egress,
                 outcome,
+                verified,
             )
     if outcome is not None:
-        raise SystemExit(outcome[0])
+        raise SystemExit(verify_exit_code(verified) if outcome[0] == 0 and verified else outcome[0])
 
 
 @dataclass(frozen=True)
@@ -1195,6 +1225,7 @@ def _write_result(
     ephemeral_repo: EphemeralRepo | None,
     egress: Egress | None,
     outcome: tuple[int, bool] | None,
+    verified: VerifyResult | None = None,
 ) -> None:
     """Record what the host observed about a finished (or interrupted) task run."""
     ended = now()
@@ -1223,6 +1254,7 @@ def _write_result(
             for d in (read_denied(egress.log_dir) if egress is not None else [])
         ],
         usage=parse_usage(log_text),
+        verify=verified,
     )
     (run_dir / RESULT_FILE).write_text(result.model_dump_json(indent=2) + "\n")
     branches = ", ".join(f"{b} (+{r.commits})" for b, r in result.branches.items()) or "none"
@@ -1317,3 +1349,31 @@ def _removed_on_hangup(instance_name: str) -> Iterator[None]:
     finally:
         for sig in (signal.SIGHUP, signal.SIGTERM):
             signal.signal(sig, signal.SIG_DFL)
+
+
+def verify_branch(
+    agent_name: str, session: str, branch: str, user_cfg: ProfileConfig | None = None
+) -> None:
+    """`ap verify`: run the profile's checks on `branch`; exits with the verify result."""
+    config = get_effective_agent_config(agent_name, user_cfg)
+    if not config.verify.commands:
+        print(f"Error: {NO_COMMANDS}.", file=sys.stderr)
+        raise SystemExit(2)
+    if not image_exists(config.image_tag):
+        print(
+            f"Error: image '{config.image_tag}' not found; build it with `ap build {agent_name}`.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if config.network.mode == "allowlist":
+        ensure_egress_image()
+    sweep_orphan_egress(container_running)
+    result = run_verify(
+        config=config,
+        cwd=Path.cwd(),
+        branch=branch,
+        out_dir=verify_dir_for(agent_state_dir(agent_name, session)),
+        instance=get_instance_name(config, session),
+        resource_args=resource_args(config),
+    )
+    raise SystemExit(verify_exit_code(result))

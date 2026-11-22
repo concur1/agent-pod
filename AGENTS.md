@@ -17,7 +17,7 @@
 - `src/agent_pod/types.py` — Pydantic config models (AgentConfig, ProfileConfig, UserConfig, FileMount, ...).
 - `src/agent_pod/plan.py` — `ap plan` preview: builds the same mount list the runner uses.
 - `src/agent_pod/config/` — config loading (`loader.py`), `ap init` (`init.py`), bundled per-agent flakes (`agents/`).
-- `src/agent_pod/container/` — `builder.py` (image/Dockerfile build, egress proxy image), `runner.py` (mounts, podman run loop), `session_repo.py` (ephemeral session repo, export sidecar, bundle import), `egress.py` (per-session internal network + proxy lifecycle), `egress_proxy/` (the stdlib proxy and its image flake), `run_result.py` (headless task run folder, result.json, log rendering), `cleanup.py`.
+- `src/agent_pod/container/` — `builder.py` (image/Dockerfile build, egress proxy image), `runner.py` (mounts, podman run loop), `session_repo.py` (ephemeral session repo, export sidecar, bundle import), `egress.py` (per-session internal network + proxy lifecycle), `egress_proxy/` (the stdlib proxy and its image flake), `run_result.py` (headless task run folder, result.json, log rendering), `verify.py` (`ap verify`: the project's checks on a session branch, in a container without the agent), `cleanup.py`.
 - `src/agent_pod/skills/` — `loader.py` + the bundled `ephemeral-git-workflow` skill.
 - `src/agent_pod/gen_config_docs.py` — regenerates `docs/reference/config.md` from the config models.
 - `src/agent_pod/utils/` — `names.py` (humanized session ids), `paths.py` (package root).

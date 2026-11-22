@@ -63,7 +63,7 @@ def _build_input_hash(dockerfile: str, settings_json: str | None, flake_dir: Pat
     return h.hexdigest()
 
 
-def _image_exists(tag: str) -> bool:
+def image_exists(tag: str) -> bool:
     try:
         result = subprocess.run(["podman", "image", "exists", tag], capture_output=True)
         return result.returncode == 0
@@ -460,7 +460,7 @@ def build_image(
         if (
             cache_file.exists()
             and cache_file.read_text().strip() == digest
-            and _image_exists(config.image_tag)
+            and image_exists(config.image_tag)
         ):
             print(f"Image '{config.image_tag}' is up to date; skipping build.")
             return
@@ -501,7 +501,7 @@ def ensure_egress_image() -> None:
     if (
         cache_file.exists()
         and cache_file.read_text().strip() == digest
-        and _image_exists(EGRESS_IMAGE)
+        and image_exists(EGRESS_IMAGE)
     ):
         return
     print("Building the egress proxy image...")

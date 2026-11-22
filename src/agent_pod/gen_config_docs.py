@@ -17,7 +17,14 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
-from agent_pod.types import FileMount, FlakeOverrides, NetworkOverrides, PassthroughEnv, UserConfig
+from agent_pod.types import (
+    FileMount,
+    FlakeOverrides,
+    NetworkOverrides,
+    PassthroughEnv,
+    UserConfig,
+    VerifyOverrides,
+)
 
 MARKER_START = "<!-- generated:config-keys:start -->"
 MARKER_END = "<!-- generated:config-keys:end -->"
@@ -45,6 +52,12 @@ GROUPS: list[tuple[str, str, type[BaseModel]]] = [
         "`network` entries",
         "`network` sets the sandbox's egress posture and allowlist.",
         NetworkOverrides,
+    ),
+    (
+        "`verify` entries",
+        "`verify` declares the checks `ap verify` / `ap run --task --verify` run on a "
+        "session branch.",
+        VerifyOverrides,
     ),
 ]
 

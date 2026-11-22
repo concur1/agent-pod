@@ -62,6 +62,12 @@ network:
     - pypi.org          # uv: package index
     - files.pythonhosted.org  # uv: package downloads
     - releases.astral.sh  # uv: managed Python downloads (.python-version)
+# `ap verify` / `ap run --task --verify`: checks run on a session branch in a
+# container without the agent.
+verify:
+  commands:
+    - make check
+    - make test
 extra_packages:
 - uv
 - ty

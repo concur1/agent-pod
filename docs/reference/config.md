@@ -45,6 +45,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `resources` | `ResourcesConfig \| null` | `null` | Container resource limits for every run: `cpus` (`--cpus`), `memory` (`--memory`, e.g. `4g`), `pids` (`--pids-limit`). Unset means podman's defaults; fields override separately. |
 | `task_timeout` | `str \| null` | `null` | Time limit for `ap run --task` (`30s`, `45m`, `2h`; `0` for none). Default 60m; `--timeout` overrides it. |
 | `network` | `NetworkOverrides \| null` | `null` | Sandbox egress (see NetworkConfig). `mode` and `allow` override separately, so a profile can switch `mode` and keep the top-level `allow`. |
+| `verify` | `VerifyOverrides \| null` | `null` | Checks `ap verify` runs on a session branch (see VerifyConfig). `commands` and `timeout` override separately. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
 
@@ -94,6 +95,15 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 |---|---|---|---|
 | `mode` | `allowlist \| full \| none \| null` | `null` | `allowlist` (default): the agent has no route out and no DNS; HTTP(S) goes through an egress proxy that only connects to the agent's `required_hosts` plus `allow`, and only to public addresses. `full`: unrestricted outbound network. `none`: no network at all. |
 | `allow` | `list[str] \| null` | `null` | Hosts the agent may reach in `allowlist` mode, on top of its `required_hosts`: exact hostnames or `*.domain` for any subdomain. Empty by default; a blocked request names the host to add here. Replaces (does not extend) the list from a lower layer, so a profile that sets it must repeat the top-level hosts it needs. |
+
+### `verify` entries
+
+`verify` declares the checks `ap verify` / `ap run --task --verify` run on a session branch.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `commands` | `list[str] \| null` | `null` | Shell commands `ap verify` runs, in order, on a fresh export of the session branch in a container without the agent (e.g. `make check`, `make test`). Every command runs; verify passes only if all exit 0. Read from the host's config, never from the agent's branch. Unset: `ap verify` refuses to run. |
+| `timeout` | `str \| null` | `null` | Time limit for the whole verify run (`30s`, `45m`, `2h`; `0` for none). |
 <!-- generated:config-keys:end -->
 
 
