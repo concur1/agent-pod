@@ -18,6 +18,8 @@ headless:
 required_hosts:
   - api.anthropic.com
   - mcp-proxy.anthropic.com
+  - platform.claude.com
+  - downloads.claude.ai
 # Every file/dir supplied to the sandbox lives in `files`; mount order follows
 # list order.
 files:
