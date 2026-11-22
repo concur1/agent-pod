@@ -39,8 +39,8 @@ its contents are acted on or moved elsewhere.
 ## Next work (see `todo.md` → "Roadmap: software factory")
 
 The verify step is built (`ap verify`, `ap run --task --verify`,
-`container/verify.py`); `scripts/check-verify.sh` still has to pass on the
-user's host. Next roadmap items, in order: implement→verify loop, reviewer
+`container/verify.py`) and `scripts/check-verify.sh` passes on the user's
+host. Next roadmap items, in order: implement→verify loop, reviewer
 profile, risk gating, auto-merge + merge queue, host-side delivery, intake,
 orchestrator, observability.
 

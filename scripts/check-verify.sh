@@ -68,7 +68,7 @@ if [ "$code" = 0 ] && grep -q '"status": "passed"' <<<"$json"; then
 else
   result FAIL "passing branch verifies (exit $code)" && show "$out"
 fi
-proxy=$(latest "$ID-ok" verify.log | grep -o 'HTTPS_PROXY=.*' | head -n 1)
+proxy=$(latest "$ID-ok" verify.log | grep '^HTTPS_PROXY=' | head -n 1)
 result INFO "${proxy:-HTTPS_PROXY not printed} (expect a proxy URL in allowlist mode)"
 
 cat >>.agent-pod.yaml <<'EOF'
