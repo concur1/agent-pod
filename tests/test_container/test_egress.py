@@ -67,6 +67,8 @@ class TestConfig:
         assert agent.allowed_hosts == [
             "api.anthropic.com",
             "mcp-proxy.anthropic.com",
+            "platform.claude.com",
+            "downloads.claude.ai",
             "pypi.org",
         ]
 
@@ -112,6 +114,8 @@ class TestWiring:
         assert lines[1:] == [
             "- api.anthropic.com (required by the agent)",
             "- mcp-proxy.anthropic.com (required by the agent)",
+            "- platform.claude.com (required by the agent)",
+            "- downloads.claude.ai (required by the agent)",
             "- pypi.org",
         ]
         pi = get_effective_agent_config("pi", ProfileConfig())

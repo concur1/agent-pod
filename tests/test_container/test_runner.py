@@ -1494,7 +1494,13 @@ class TestRunAgentEgress:
         args = self._run(monkeypatch, tmp_path, user_cfg=cfg)
 
         ((egress, allowed),) = _stub_egress
-        assert allowed == ["api.anthropic.com", "mcp-proxy.anthropic.com", "pypi.org"]
+        assert allowed == [
+            "api.anthropic.com",
+            "mcp-proxy.anthropic.com",
+            "platform.claude.com",
+            "downloads.claude.ai",
+            "pypi.org",
+        ]
         assert args[args.index("--network") + 1] == egress.network
         envs = {args[i + 1] for i, a in enumerate(args) if a == "-e"}
         assert "HTTPS_PROXY=http://10.89.0.200:3128" in envs
