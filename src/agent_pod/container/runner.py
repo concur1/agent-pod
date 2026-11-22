@@ -126,6 +126,8 @@ BUILTIN_SKILLS = {
 SECRET_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)", re.IGNORECASE)
 
 BASE_STATE_DIR = Path.home() / STATE_DIR
+# A launch's generated instructions, in its session state dir (dot-prefixed: not a session).
+SESSION_INSTRUCTIONS = ".instructions.md"
 
 # Container paths shared by every agent (not per-agent configurable).
 GITCONFIG_CONTAINER = "/root/.gitconfig"
@@ -548,8 +550,14 @@ def build_mounts(
     env: Mapping[str, str] | None = None,
     task_file: Path | None = None,
     review_dirs: ReviewDirs | None = None,
+    instructions_file: Path | None = None,
 ) -> list[Mount]:
     """Assemble every host mount and tmpfs the agent will get.
+
+    The generated instructions are written to `instructions_file` (default: the
+    preview copy in `prompts_dir`). A launch must pass a file of its own session:
+    the mount is a live view, so a shared file would let every new launch rewrite
+    the instructions of sessions already running.
 
     With `review_dirs` the workspace is the review's exported tree, read-only,
     plus its bundle (read-only) and out dir (the reviewer's only writable output).
@@ -772,8 +780,8 @@ def build_mounts(
 
     instructions_entry = next((e for e in config.files if e.source == BUILTIN_INSTRUCTIONS), None)
     if instructions_entry is not None:
-        prompts_dir.mkdir(parents=True, exist_ok=True)
-        host = prompts_dir / f"{agent_name}-instructions.md"
+        host = instructions_file or prompts_dir / f"{agent_name}-instructions.md"
+        host.parent.mkdir(parents=True, exist_ok=True)
         host.write_text(
             _instructions_content(
                 mounted_skills,
@@ -952,6 +960,7 @@ def resolve_run(
         env=env,
         task_file=task_file,
         review_dirs=review_dirs,
+        instructions_file=host_dir / SESSION_INSTRUCTIONS if prepare_state else None,
     )
     return ResolvedRun(
         config=config, ephemeral_repo=ephemeral_repo, mounts=mounts, state_dir=host_dir
