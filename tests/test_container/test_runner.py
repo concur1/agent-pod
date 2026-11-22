@@ -11,7 +11,17 @@ import pytest
 from agent_pod.config import get_agent_config, get_effective_agent_config
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
 from agent_pod.container.egress import Egress
+from agent_pod.container.run_result import (
+    CommandResult,
+    RoundResult,
+    Usage,
+    VerifyResult,
+    now,
+)
 from agent_pod.container.runner import (
+    Launch,
+    TaskRun,
+    _launch,
     _run_podman,
     _run_task,
     build_mounts,
@@ -20,6 +30,7 @@ from agent_pod.container.runner import (
     run_agent,
     tidy_noop_branches,
 )
+from agent_pod.container.verify import VERIFY_LOG
 from agent_pod.types import (
     FileMount,
     HeadlessConfig,
@@ -1589,6 +1600,137 @@ class TestRunAgentTask:
         assert cmd[cmd.index("--cpus") + 1] == "1.5"
         assert cmd[cmd.index("--memory") + 1] == "4g"
         assert cmd[cmd.index("--pids-limit") + 1] == "512"
+
+
+class TestVerifyLoop:
+    """`run_agent(task=..., verify=True)` rounds, with each launch stubbed."""
+
+    def _run(self, monkeypatch, tmp_path, verify_statuses, *, task_status="ok", rounds=None):
+        _patch_prereqs(monkeypatch, tmp_path)
+        monkeypatch.chdir(tmp_path)
+        tasks = []
+
+        def fake_launch(launch, run, task, round_no):
+            tasks.append(task)
+            run.dir.mkdir(parents=True, exist_ok=True)
+            log = run.dir / VERIFY_LOG
+            start = log.stat().st_size if log.exists() else 0
+            with open(log, "ab") as handle:
+                handle.write(f"round {round_no} failure\n".encode())
+            status = verify_statuses[round_no - 1]
+            command = CommandResult(
+                command="make test",
+                exit_code=0 if status == "passed" else 2,
+                duration_s=0,
+                log_start=start,
+                log_end=log.stat().st_size,
+            )
+            moment = now()
+            verify = VerifyResult(
+                status=status,
+                branch="agent/default/dev/main",
+                sha="abc",
+                started=moment,
+                ended=moment,
+                duration_s=0,
+                timeout_s=0,
+                log_file=str(log),
+                commands=[command],
+            )
+            run.rounds.append(
+                RoundResult(
+                    round=round_no,
+                    status=task_status,
+                    exit_code=0 if task_status == "ok" else 1,
+                    started=moment,
+                    ended=moment,
+                    duration_s=0,
+                    task_file="t",
+                    egress_denied=[],
+                    usage=Usage(cost_usd=1.0),
+                    verify=verify if task_status == "ok" else None,
+                )
+            )
+
+        monkeypatch.setattr("agent_pod.container.runner._launch", fake_launch)
+        cfg = ProfileConfig(verify=VerifyOverrides(commands=["make test"]))
+        with pytest.raises(SystemExit) as excinfo:
+            run_agent(
+                "claude", [], session="dev", user_cfg=cfg, task="Fix it", verify=True, rounds=rounds
+            )
+        (run_dir,) = (tmp_path / "state" / "claude" / "dev" / ".runs").iterdir()
+        return excinfo.value.code, tasks, json.loads((run_dir / "result.json").read_text())
+
+    def test_retries_with_feedback_until_verify_passes(self, tmp_path, monkeypatch):
+        code, tasks, result = self._run(monkeypatch, tmp_path, ["failed", "passed", "failed"])
+        assert code == 0
+        assert tasks[0] == "Fix it" and len(tasks) == 2
+        assert tasks[1].startswith("Fix it\n") and "Round 2 of 3" in tasks[1]
+        assert "round 1 failure" in tasks[1]
+        assert result["stop_reason"] == "passed" and len(result["rounds"]) == 2
+        assert result["verify"]["status"] == "passed"
+        assert result["usage"]["cost_usd"] == 2.0
+
+    def test_stops_at_the_round_cap(self, tmp_path, monkeypatch):
+        code, tasks, result = self._run(monkeypatch, tmp_path, ["failed"] * 3, rounds=2)
+        assert code == 1 and len(tasks) == 2
+        assert result["stop_reason"] == "rounds_exhausted"
+        assert "Round 2 of 2" in tasks[1]
+
+    def test_default_rounds_is_three(self, tmp_path, monkeypatch):
+        _, tasks, result = self._run(monkeypatch, tmp_path, ["failed"] * 4)
+        assert len(tasks) == 3 and result["stop_reason"] == "rounds_exhausted"
+
+    def test_a_failed_task_stops_the_loop(self, tmp_path, monkeypatch):
+        code, tasks, result = self._run(monkeypatch, tmp_path, ["failed"] * 3, task_status="failed")
+        assert code == 1 and len(tasks) == 1
+        assert result["stop_reason"] == "task_failed"
+
+
+class TestContinueArgs:
+    """Later rounds launch the harness with its `continue_args`."""
+
+    def _command(self, monkeypatch, tmp_path, round_no):
+        _patch_prereqs(monkeypatch, tmp_path)
+        monkeypatch.chdir(tmp_path)
+        captured = {}
+
+        def fake_run_task(command, instance_name, log_path, timeout_s):
+            captured["command"] = command
+            return 0, False
+
+        monkeypatch.setattr("agent_pod.container.runner._run_task", fake_run_task)
+        cfg = ProfileConfig(ephemeral=False, network=NetworkOverrides(mode="full"))
+        launch = Launch(
+            agent_name="claude",
+            extra_args=[],
+            use_bash=False,
+            session="dev",
+            profile="default",
+            context_files=None,
+            settings_file=None,
+            ephemeral=False,
+            user_cfg=cfg,
+            instance_name="claude-dev",
+            cwd=tmp_path,
+            verify=False,
+        )
+        run = TaskRun(dir=tmp_path / "run", started=now(), timeout_s=0, rounds_max=3)
+        _launch(launch, run, "do it", round_no)
+        cmd = captured["command"]
+        return cmd[cmd.index("localhost/claude-sandbox:latest") + 1 :], run
+
+    def test_first_round_starts_fresh(self, tmp_path, monkeypatch):
+        tail, run = self._command(monkeypatch, tmp_path, 1)
+        assert tail[:2] == ["-p", "do it"]
+        assert (run.dir / "task.md").read_text() == "do it"
+
+    def test_later_rounds_continue_the_conversation(self, tmp_path, monkeypatch):
+        tail, run = self._command(monkeypatch, tmp_path, 2)
+        assert tail[:3] == ["--continue", "-p", "do it"]
+        assert (run.dir / "task-2.md").read_text() == "do it"
+        assert "=== agent-pod: round 2/3 ===" in (run.dir / "output.log").read_text()
+        assert run.rounds[0].round == 2
 
 
 class TestRunTask:

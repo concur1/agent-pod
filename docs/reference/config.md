@@ -45,7 +45,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `resources` | `ResourcesConfig \| null` | `null` | Container resource limits for every run: `cpus` (`--cpus`), `memory` (`--memory`, e.g. `4g`), `pids` (`--pids-limit`). Unset means podman's defaults; fields override separately. |
 | `task_timeout` | `str \| null` | `null` | Time limit for `ap run --task` (`30s`, `45m`, `2h`; `0` for none). Default 60m; `--timeout` overrides it. |
 | `network` | `NetworkOverrides \| null` | `null` | Sandbox egress (see NetworkConfig). `mode` and `allow` override separately, so a profile can switch `mode` and keep the top-level `allow`. |
-| `verify` | `VerifyOverrides \| null` | `null` | Checks `ap verify` runs on a session branch (see VerifyConfig). `commands` and `timeout` override separately. |
+| `verify` | `VerifyOverrides \| null` | `null` | Checks `ap verify` runs on a session branch (see VerifyConfig). `commands`, `timeout` and `rounds` override separately. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
 
@@ -104,6 +104,7 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 |---|---|---|---|
 | `commands` | `list[str] \| null` | `null` | Shell commands `ap verify` runs, in order, on a fresh export of the session branch in a container without the agent (e.g. `make check`, `make test`). Every command runs; verify passes only if all exit 0. Read from the host's config, never from the agent's branch. Unset: `ap verify` refuses to run. |
 | `timeout` | `str \| null` | `null` | Time limit for the whole verify run (`30s`, `45m`, `2h`; `0` for none). |
+| `rounds` | `int \| null` | `null` | Attempts `ap run --task --verify` makes: after a failed verify the same session is resumed with the failures as its next task, until verify passes, the task fails, or this many rounds ran. `--rounds` overrides it. |
 <!-- generated:config-keys:end -->
 
 

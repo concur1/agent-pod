@@ -11,6 +11,7 @@ container_home: /root/.claude
 # claude refuses to skip permissions as root unless IS_SANDBOX is set.
 headless:
   args: ["-p", "{task}", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
+  continue_args: ["--continue", "-p", "{task}", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
   env:
     IS_SANDBOX: "1"
 # Hosts claude itself needs, always allowed by the egress proxy: the model API,

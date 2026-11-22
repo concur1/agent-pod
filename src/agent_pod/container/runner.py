@@ -9,7 +9,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +30,7 @@ from agent_pod.container.egress import (
     stop_egress,
     sweep_orphan_egress,
 )
+from agent_pod.container.loop import feedback_task, final_exit_code, stop_reason, total_usage
 from agent_pod.container.run_result import (
     OUTPUT_LOG,
     RESULT_FILE,
@@ -37,9 +38,12 @@ from agent_pod.container.run_result import (
     TASK_FILE,
     TIMEOUT_EXIT_CODE,
     DeniedEntry,
+    RoundResult,
     RunResult,
+    StopReason,
     VerifyResult,
     branch_results,
+    merge_denials,
     now,
     parse_usage,
     run_dir_for,
@@ -64,6 +68,7 @@ from agent_pod.container.session_repo import (
 )
 from agent_pod.container.verify import (
     NO_COMMANDS,
+    VERIFY_LOG,
     run_verify,
     verify_dir_for,
     verify_exit_code,
@@ -994,6 +999,7 @@ def run_agent(
     task: str | None = None,
     timeout: str | None = None,
     verify: bool = False,
+    rounds: int | None = None,
 ) -> None:
     """Launch an agent under a profile's effective config.
 
@@ -1004,7 +1010,9 @@ def run_agent(
     log, killed after `timeout` or the config's `task_timeout`), and a
     `result.json` is written; the exit code is the agent's, or 124 on timeout.
     With `verify` too, a successful task's branch is then verified (see
-    `run_verify`) and a failed verify sets the exit code.
+    `run_verify`); while it fails, the session is resumed with the failures as
+    its next task, up to `rounds` (default `verify.rounds`) rounds in all, and
+    the last round's verify sets the exit code.
     """
     config = get_effective_agent_config(agent_name, user_cfg)
     if task is not None and not config.headless.args:
@@ -1045,7 +1053,88 @@ def run_agent(
         logger.warning("settings file not found, falling back to default seed: %s", settings_file)
         settings_file = None
 
-    cwd = Path.cwd()
+    launch = Launch(
+        agent_name=agent_name,
+        extra_args=extra_args,
+        use_bash=use_bash,
+        session=session,
+        profile=profile,
+        context_files=context_files,
+        settings_file=settings_file,
+        ephemeral=ephemeral,
+        user_cfg=user_cfg,
+        instance_name=instance_name,
+        cwd=Path.cwd(),
+        verify=verify,
+    )
+    if task is None:
+        _launch(launch)
+        return
+
+    started = now()
+    run = TaskRun(
+        dir=run_dir_for(agent_state_dir(agent_name, session), started),
+        started=started,
+        timeout_s=parse_duration(timeout or config.task_timeout),
+        rounds_max=(rounds or config.verify.rounds) if verify else 1,
+    )
+    reason: StopReason | None = None
+    round_task = task
+    try:
+        for round_no in range(1, run.rounds_max + 1):
+            _launch(launch, run, round_task, round_no)
+            last = run.rounds[-1]
+            reason = stop_reason(last, run.rounds_max) if verify else None
+            if reason is not None or last.verify is None:
+                break
+            log = (run.dir / VERIFY_LOG).read_bytes()
+            round_task = feedback_task(task, last.verify, log, round_no + 1, run.rounds_max)
+    finally:
+        if run.rounds:
+            _write_result(run, launch, reason)
+    raise SystemExit(final_exit_code(run.rounds[-1]))
+
+
+@dataclass(frozen=True)
+class Launch:
+    """Everything one container launch of `run_agent` needs, fixed across rounds."""
+
+    agent_name: str
+    extra_args: list[str]
+    use_bash: bool
+    session: str
+    profile: str
+    context_files: list[FileMount] | None
+    settings_file: Path | None
+    ephemeral: bool
+    user_cfg: ProfileConfig | None
+    instance_name: str
+    cwd: Path
+    verify: bool
+
+
+@dataclass
+class TaskRun:
+    """A headless run's folder and the rounds recorded in it so far."""
+
+    dir: Path
+    started: datetime
+    timeout_s: int
+    rounds_max: int
+    rounds: list[RoundResult] = field(default_factory=list)
+    repo: EphemeralRepo | None = None
+
+
+def _round_task_file(run: TaskRun, round_no: int) -> Path:
+    return run.dir / (TASK_FILE if round_no == 1 else f"task-{round_no}.md")
+
+
+def _launch(
+    launch: Launch, run: TaskRun | None = None, task: str | None = None, round_no: int = 1
+) -> None:
+    """One container launch: interactive (exits via SystemExit) or one round of `run`."""
+    agent_name, session, cwd = launch.agent_name, launch.session, launch.cwd
+    instance_name = launch.instance_name
     # Work from sessions of this repo whose `ap` died before importing it, and
     # egress proxies/networks whose session's `ap` died before removing them.
     recover_orphan_sessions(cwd, BASE_STATE_DIR)
@@ -1056,26 +1145,27 @@ def run_agent(
     # no-op ones before launching.
     tidy_noop_branches(cwd)
 
-    build_image(agent_name, config, settings_file)
+    config = get_effective_agent_config(agent_name, launch.user_cfg)
+    build_image(agent_name, config, launch.settings_file)
     if config.network.mode == "allowlist":
         ensure_egress_image()
 
     started = now()
-    run_dir = run_dir_for(agent_state_dir(agent_name, session), started) if task else None
+    task_file = _round_task_file(run, round_no) if run is not None else None
 
     # Assemble the run exactly as `ap plan` previews it: effective config,
     # per-session state (created + seeded), ephemeral git exposure, and mounts.
     resolved = resolve_run(
         agent_name=agent_name,
         session=session,
-        profile=profile,
+        profile=launch.profile,
         cwd=cwd,
-        user_cfg=user_cfg,
-        context_files=context_files,
-        ephemeral=ephemeral,
-        settings_file=settings_file,
+        user_cfg=launch.user_cfg,
+        context_files=launch.context_files,
+        ephemeral=launch.ephemeral,
+        settings_file=launch.settings_file,
         prepare_state=True,
-        task_file=run_dir / TASK_FILE if run_dir else None,
+        task_file=task_file,
     )
     config = resolved.config
     ephemeral_repo = resolved.ephemeral_repo
@@ -1088,7 +1178,7 @@ def run_agent(
             file=sys.stderr,
         )
         raise SystemExit(2)
-    if verify and ephemeral_repo is None:
+    if launch.verify and ephemeral_repo is None:
         print(
             "Error: --verify needs an ephemeral session (a git repo, not --no-ephemeral).",
             file=sys.stderr,
@@ -1116,8 +1206,9 @@ def run_agent(
         network=network_summary(config),
         resources=resources_summary(config),
     )
-    # A task's stdout is for its own output; ap's messages go to stderr.
-    print(render_plan(plan, color=color_enabled()), file=sys.stderr if task else sys.stdout)
+    if round_no == 1:
+        # A task's stdout is for its own output; ap's messages go to stderr.
+        print(render_plan(plan, color=color_enabled()), file=sys.stderr if task else sys.stdout)
 
     egress: Egress | None = None
     if allowlist:
@@ -1125,16 +1216,18 @@ def run_agent(
             instance_name, config.allowed_hosts, egress_log_dir(resolved.state_dir)
         )
         internal_env = {**internal_env, **proxy_env(egress)}
+    extra_args = launch.extra_args
     if task is not None:
         internal_env = {**internal_env, **config.headless.env}
-        extra_args = substitute_task(config.headless.args, task) + extra_args
+        headless_args = (round_no > 1 and config.headless.continue_args) or config.headless.args
+        extra_args = substitute_task(headless_args, task) + extra_args
 
     command = _podman_command(
         agent_name=agent_name,
         config=config,
         instance_name=instance_name,
         session=session,
-        use_bash=use_bash,
+        use_bash=launch.use_bash,
         extra_args=extra_args,
         env=os.environ,
         mounts=mounts,
@@ -1160,21 +1253,30 @@ def run_agent(
         if start_sidecar(config.image_tag, instance_name, ephemeral_repo):
             watcher = ExportWatcher(cwd, ephemeral_repo).start()
 
-    timeout_s = parse_duration(timeout or config.task_timeout)
     outcome: tuple[int, bool] | None = None
-    if run_dir is not None and task is not None:
+    log_start = 0
+    if run is not None and task_file is not None and task is not None:
         # Created only now, so every run folder ends up with a result.json.
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / TASK_FILE).write_text(task)
+        run.dir.mkdir(parents=True, exist_ok=True)
+        run.repo = ephemeral_repo
+        task_file.write_text(task)
+        log = run.dir / OUTPUT_LOG
+        if round_no > 1:
+            with open(log, "a") as handle:
+                handle.write(f"\n=== agent-pod: round {round_no}/{run.rounds_max} ===\n")
+        log_start = log.stat().st_size if log.exists() else 0
         print(
-            f"Task running as session '{session}'; follow it with `ap logs {session} -f`.",
+            f"Task running as session '{session}'; follow it with `ap logs {session} -f`."
+            if round_no == 1
+            else f"Round {round_no}/{run.rounds_max}: resuming session '{session}' with the "
+            "verify failures.",
             file=sys.stderr,
         )
     try:
-        if run_dir is None:
+        if run is None:
             _run_podman(command, instance_name)
         else:
-            outcome = _run_task(command, instance_name, run_dir / OUTPUT_LOG, timeout_s)
+            outcome = _run_task(command, instance_name, run.dir / OUTPUT_LOG, run.timeout_s)
     except FileNotFoundError:
         print("Error: 'podman' executable was not found on your PATH.", file=sys.stderr)
         sys.exit(1)
@@ -1187,68 +1289,47 @@ def run_agent(
         if egress is not None:
             _finish_egress(egress)
         verified = None
-        if verify and run_dir is not None and ephemeral_repo is not None and outcome == (0, False):
+        succeeded = outcome == (0, False)
+        if launch.verify and succeeded and run is not None and ephemeral_repo is not None:
             verified = run_verify(
                 config=config,
                 cwd=cwd,
                 branch=ephemeral_repo.branch,
-                out_dir=run_dir,
+                out_dir=run.dir,
                 instance=instance_name,
                 resource_args=resource_args(config),
             )
-        if run_dir is not None:
-            _write_result(
-                run_dir,
-                RunContext(agent_name, profile, session, started, timeout_s, cwd),
-                ephemeral_repo,
-                egress,
-                outcome,
-                verified,
+        if run is not None and task_file is not None:
+            run.rounds.append(
+                _round_result(
+                    run, round_no, task_file, started, log_start, outcome, egress, verified
+                )
             )
-    if outcome is not None:
-        raise SystemExit(verify_exit_code(verified) if outcome[0] == 0 and verified else outcome[0])
 
 
-@dataclass(frozen=True)
-class RunContext:
-    agent: str
-    profile: str
-    session: str
-    started: datetime
-    timeout_s: int
-    cwd: Path
-
-
-def _write_result(
-    run_dir: Path,
-    ctx: RunContext,
-    ephemeral_repo: EphemeralRepo | None,
-    egress: Egress | None,
+def _round_result(
+    run: TaskRun,
+    round_no: int,
+    task_file: Path,
+    started: datetime,
+    log_start: int,
     outcome: tuple[int, bool] | None,
-    verified: VerifyResult | None = None,
-) -> None:
-    """Record what the host observed about a finished (or interrupted) task run."""
+    egress: Egress | None,
+    verified: VerifyResult | None,
+) -> RoundResult:
+    """What the host observed about one round of a task run (finished or interrupted)."""
     ended = now()
     exit_code, timed_out = outcome if outcome is not None else (None, False)
-    log = run_dir / OUTPUT_LOG
-    log_text = log.read_text(errors="replace") if log.exists() else ""
-    result = RunResult(
+    log = run.dir / OUTPUT_LOG
+    log_text = log.read_bytes()[log_start:].decode(errors="replace") if log.exists() else ""
+    return RoundResult(
+        round=round_no,
         status=status_for(exit_code, timed_out),
         exit_code=exit_code,
-        agent=ctx.agent,
-        profile=ctx.profile,
-        session=ctx.session,
-        started=ctx.started,
+        started=started,
         ended=ended,
-        duration_s=round((ended - ctx.started).total_seconds(), 1),
-        timeout_s=ctx.timeout_s,
-        task_file=str(run_dir / TASK_FILE),
-        log_file=str(log),
-        branches=(
-            branch_results(ctx.cwd, ephemeral_repo.namespace, ephemeral_repo.base)
-            if ephemeral_repo is not None
-            else {}
-        ),
+        duration_s=round((ended - started).total_seconds(), 1),
+        task_file=str(task_file),
         egress_denied=[
             DeniedEntry(kind=d.kind, host=d.host, count=d.count)
             for d in (read_denied(egress.log_dir) if egress is not None else [])
@@ -1256,13 +1337,49 @@ def _write_result(
         usage=parse_usage(log_text),
         verify=verified,
     )
-    (run_dir / RESULT_FILE).write_text(result.model_dump_json(indent=2) + "\n")
+
+
+def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> None:
+    """Record what the host observed about a finished (or interrupted) task run."""
+    ended = now()
+    last = run.rounds[-1]
+    result = RunResult(
+        status=last.status,
+        exit_code=last.exit_code,
+        agent=launch.agent_name,
+        profile=launch.profile,
+        session=launch.session,
+        started=run.started,
+        ended=ended,
+        duration_s=round((ended - run.started).total_seconds(), 1),
+        timeout_s=run.timeout_s,
+        task_file=str(run.dir / TASK_FILE),
+        log_file=str(run.dir / OUTPUT_LOG),
+        branches=(
+            branch_results(launch.cwd, run.repo.namespace, run.repo.base)
+            if run.repo is not None
+            else {}
+        ),
+        egress_denied=merge_denials([r.egress_denied for r in run.rounds]),
+        usage=total_usage([r.usage for r in run.rounds]),
+        verify=last.verify,
+        rounds=run.rounds,
+        stop_reason=reason,
+    )
+    (run.dir / RESULT_FILE).write_text(result.model_dump_json(indent=2) + "\n")
     branches = ", ".join(f"{b} (+{r.commits})" for b, r in result.branches.items()) or "none"
     print(
-        f"Task {result.status} (exit {exit_code}) in {result.duration_s:.0f}s; "
-        f"branches: {branches}\nResult: {run_dir / RESULT_FILE}",
+        f"Task {result.status} (exit {last.exit_code}) in {result.duration_s:.0f}s; "
+        f"branches: {branches}",
         file=sys.stderr,
     )
+    if last.verify is not None or reason is not None:
+        verify_status = last.verify.status if last.verify is not None else "not run"
+        print(
+            f"Verify {verify_status} after {len(run.rounds)}/{run.rounds_max} round(s) ({reason})",
+            file=sys.stderr,
+        )
+    print(f"Result: {run.dir / RESULT_FILE}", file=sys.stderr)
 
 
 def _finish_egress(egress: Egress) -> None:
@@ -1303,7 +1420,7 @@ def _run_task(
     to stop before it's killed, and the exit code is 124.
     """
     logger.debug("podman: %s", " ".join(command))
-    with open(log_path, "wb") as log, _removed_on_hangup(instance_name):
+    with open(log_path, "ab") as log, _removed_on_hangup(instance_name):
         proc = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
         )

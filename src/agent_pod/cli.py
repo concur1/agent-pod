@@ -244,8 +244,12 @@ def _task_text(args: argparse.Namespace) -> str | None:
     if task is not None and not task.strip():
         print("Error: the task is empty.", file=sys.stderr)
         raise SystemExit(2)
-    if getattr(args, "verify", False) and task is None:
-        print("Error: --verify only applies to --task/--task-file runs.", file=sys.stderr)
+    rounds = getattr(args, "rounds", None)
+    if (getattr(args, "verify", False) or rounds is not None) and task is None:
+        print("Error: --verify/--rounds only apply to --task/--task-file runs.", file=sys.stderr)
+        raise SystemExit(2)
+    if rounds is not None and rounds < 1:
+        print("Error: --rounds must be at least 1.", file=sys.stderr)
         raise SystemExit(2)
     timeout = getattr(args, "timeout", None)
     if timeout is not None:
@@ -310,7 +314,8 @@ def _run(args: argparse.Namespace, use_bash: bool, label: str) -> None:
         user_cfg=eff,
         task=task,
         timeout=getattr(args, "timeout", None),
-        verify=getattr(args, "verify", False),
+        verify=getattr(args, "verify", False) or getattr(args, "rounds", None) is not None,
+        rounds=getattr(args, "rounds", None),
     )
 
 
@@ -689,8 +694,16 @@ def main() -> None:
         action="store_true",
         help=(
             "After a successful --task, run `verify.commands` on the session branch "
-            "(see `ap verify`); a failed verify sets the exit code."
+            "(see `ap verify`); while it fails, resume the session with the failures, "
+            "up to `verify.rounds` rounds (default 3). The last verify sets the exit code."
         ),
+    )
+    run_parser.add_argument(
+        "--rounds",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Like --verify, with at most N rounds (1: verify once, no retry).",
     )
 
     shell_parser = subparsers.add_parser(

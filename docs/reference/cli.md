@@ -68,8 +68,10 @@ profiles:                 # (2)!
 - `--timeout DURATION` — time limit for `--task` (`30s`, `45m`, `2h`; `0` for
   none); defaults to the config's `task_timeout`, else 60m.
 - `--verify` — after a successful `--task`, run `ap verify` on the session
-  branch; its result goes into `result.json` and a failed verify sets the exit
-  code.
+  branch. While it fails, the session is resumed with the failures as its next
+  task, up to `verify.rounds` rounds (default 3); the last verify goes into
+  `result.json` and sets the exit code.
+- `--rounds N` — `--verify` with at most N rounds (`1`: verify once, no retry).
 - `--context-file HOST_PATH[:NAME]` — mount a file into the agent and
   reference it from the generated instructions. Repeatable. This is sugar for
   a `files:` entry with `context: true` — the generic form, which behaves

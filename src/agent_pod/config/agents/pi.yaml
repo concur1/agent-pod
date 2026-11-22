@@ -8,6 +8,7 @@ container_home: /root/.pi/agent
 # Unattended `ap run --task`: print mode (runs the task, prints the reply, exits).
 headless:
   args: ["-p", "{task}"]
+  continue_args: ["--continue", "-p", "{task}"]
 # Every file/dir supplied to the sandbox lives in `files`; mount order follows
 # list order. Host config is mirrored read-only (no stale seeded copy); only
 # pi-owned writable state is persisted, seeded from the host on first run.

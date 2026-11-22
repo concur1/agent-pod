@@ -9,6 +9,7 @@ the host, not anything the checked code writes. All commands run, even after a
 failure.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -191,12 +192,21 @@ def _run_commands(
                 continue
             log.write(f"==> {command}\n".encode())
             log.flush()
+            start = os.fstat(log.fileno()).st_size
             started = time.monotonic()
             code = _exec(name, workdir, command, log, remaining)
             timed_out = code is None
             code = TIMEOUT_EXIT_CODE if code is None else code
             duration = round(time.monotonic() - started, 1)
-            results.append(CommandResult(command=command, exit_code=code, duration_s=duration))
+            results.append(
+                CommandResult(
+                    command=command,
+                    exit_code=code,
+                    duration_s=duration,
+                    log_start=start,
+                    log_end=os.fstat(log.fileno()).st_size,
+                )
+            )
             _report(command, code, duration)
             log.write(f"==> exit {code} ({duration:.0f}s)\n\n".encode())
             log.flush()

@@ -8,6 +8,7 @@ container_home: /root/.config/opencode
 # Unattended `ap run --task`: `opencode run` executes one task and exits.
 headless:
   args: ["run", "{task}"]
+  continue_args: ["run", "--continue", "{task}"]
 # Every file/dir supplied to the sandbox lives in `files`; mount order follows
 # list order (a directory entry before a file nested inside it wins for that
 # path). Host mirrors are read-only so the sandbox always reflects the host.

@@ -208,8 +208,14 @@ together with `task.md`, mounted read-only at `/run/agent-pod/task.md`), and on
 `task_timeout`/`--timeout` stops the container with a 10s grace and returns 124.
 After the usual teardown, `_write_result` writes the host-observed
 `result.json` (status, exit code, timing, exported branches with commit counts,
-egress refusals, best-effort claude usage). `ap logs [-f]` renders or follows a
-run's log. `resources` adds `--cpus`/`--memory`/`--pids-limit` to every run.
+egress refusals, best-effort claude usage). With `--verify`, `run_agent` loops
+`_launch` (one container launch per round) in the same run folder: after the
+teardown `run_verify` (`verify.py`) checks the session branch, and while it
+fails `loop.py` builds the next round's task (`task-<n>.md`) from the original
+task plus each failing command's output tail, launched with the harness's
+`headless.continue_args`; `output.log`/`verify.log` are appended per round and
+`result.json` lists the `rounds` and the `stop_reason`. `ap logs [-f]` renders
+or follows a run's log. `resources` adds `--cpus`/`--memory`/`--pids-limit` to every run.
 
 Network egress (`egress.py`), per the config's `network.mode`:
 

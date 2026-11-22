@@ -99,8 +99,9 @@ ap verify crisp-lamp                          # (2)!
 ap verify --branch agent/fixes/crisp-lamp/main
 ```
 
-1. Verify straight after a successful task; `ap` then exits `1` if verify
-   failed (`124` on its timeout), and `result.json` gets a `verify` section.
+1. Verify straight after a successful task, and retry while it fails (see
+   below); `ap` then exits `1` if the last verify failed (`124` on its
+   timeout), and `result.json` gets a `verify` section.
 2. Any session's `agent/<profile>/<session>/main` branch, at any time; results
    go to `.verify/<UTC timestamp>/` in the session's state dir.
 
@@ -131,6 +132,42 @@ What verify trusts and what it doesn't:
 (`passed`, `failed`, `timeout`, `skipped` when the branch has no commits, or
 `error`), the `sha` checked, and each command's `exit_code` and duration;
 `verify.log` holds their output.
+
+## Retry until the checks pass
+
+With `--verify`, a failed verify isn't the end: `ap` resumes the same session
+with a new task — the original one, which checks passed and failed, and the
+last lines of each failing command's output — and verifies again.
+
+```yaml title=".agent-pod.yaml"
+verify:
+  commands: [make check, make test]
+  rounds: 3          # (1)!
+```
+
+1. Rounds in all, the first included; default `3`. `--rounds N` overrides it
+   per run, `--rounds 1` verifies once without retrying.
+
+```text
+verify: make test … exit 2 (31s)
+Round 2/3: resuming session 'crisp-lamp' with the verify failures.
+verify: make test … ok (29s)
+Task ok (exit 0) in 1310s; branches: agent/fixes/crisp-lamp/main (+4)
+Verify passed after 2/3 round(s) (passed)
+```
+
+- **Later rounds continue the conversation** where the harness supports it
+  (`--continue` for claude and pi, `run --continue` for opencode), so the
+  agent remembers what it already tried.
+- **The loop stops** when verify passes, after the last round, or when a
+  round's task itself fails or times out — each round gets the full
+  `task_timeout`.
+- **Everything stays in one run folder**: `task-<n>.md` holds each later
+  round's task, `output.log` and `verify.log` gain a section per round, and
+  `result.json` adds `rounds` (each round's status, timing, usage and verify
+  result) and `stop_reason` (`passed`, `rounds_exhausted`, `task_failed`, or
+  `verify_unavailable` when there was nothing to verify). Its top-level
+  `usage` is summed over the rounds. `ap logs -f` follows all rounds.
 
 ## Set limits
 
