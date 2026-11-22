@@ -11,6 +11,7 @@ import pytest
 from agent_pod.config import get_agent_config, get_effective_agent_config
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
 from agent_pod.container.egress import Egress
+from agent_pod.container.review import ReviewDirs
 from agent_pod.container.run_result import (
     CommandResult,
     Finding,
@@ -31,6 +32,7 @@ from agent_pod.container.runner import (
     build_mounts,
     ensure_host_paths,
     prune_matching_branch,
+    resolve_run,
     run_agent,
     tidy_noop_branches,
 )
@@ -130,6 +132,38 @@ def _patch_prereqs(monkeypatch, tmp_path, *, patch_subprocess=True):
         )
 
 
+class TestInstructionsPerSession:
+    """Each launch's instructions are its own session's file, never a shared one."""
+
+    def test_a_review_launch_leaves_a_running_sessions_instructions_alone(
+        self, tmp_path, monkeypatch
+    ):
+        _patch_prereqs(monkeypatch, tmp_path)
+        cfg = ProfileConfig(ephemeral=False)
+
+        def instructions(session, **kw):
+            resolved = resolve_run(
+                agent_name="claude",
+                session=session,
+                profile="default",
+                cwd=tmp_path,
+                user_cfg=cfg,
+                prepare_state=True,
+                **kw,
+            )
+            (mount,) = [m for m in resolved.mounts if m.kind == "instructions"]
+            return mount.host_path
+
+        implementer = instructions("dev")
+        before = implementer.read_text()
+        reviewer = instructions("dev-review", review_dirs=ReviewDirs(tmp_path / "review-1"))
+
+        assert implementer == tmp_path / "state" / "claude" / "dev" / ".instructions.md"
+        assert reviewer == tmp_path / "state" / "claude" / "dev-review" / ".instructions.md"
+        assert implementer.read_text() == before
+        assert "## Review" in reviewer.read_text() and "## Review" not in before
+
+
 class TestPiGlobalAgentsMd:
     def test_pi_instruction_path_is_global_agents_md(self):
         config = get_agent_config("pi")
@@ -187,7 +221,7 @@ class TestPiGlobalAgentsMd:
         assert args[-1] == "hello"
 
         # Generated AGENTS.md points at the skill and @-references the context file
-        agents_md = tmp_path / "state" / "prompts" / "pi-instructions.md"
+        agents_md = tmp_path / "state" / "pi" / ".instructions.md"
         content = agents_md.read_text()
         assert "ephemeral-git-workflow" in content
         assert "/root/.pi/agent/skills/ephemeral-git-workflow/SKILL.md" in content
@@ -217,7 +251,7 @@ class TestPiGlobalAgentsMd:
         assert not any(
             a.endswith("/root/.pi/agent/skills/ephemeral-git-workflow/SKILL.md:ro,z") for a in args
         )
-        content = (tmp_path / "state" / "prompts" / "pi-instructions.md").read_text()
+        content = (tmp_path / "state" / "pi" / ".instructions.md").read_text()
         assert "## Version control" not in content
         assert "ephemeral-git-workflow" not in content
 
@@ -254,7 +288,7 @@ class TestPiGlobalAgentsMd:
         args = captured["args"]
         assert any(a == f"{ctx}:/root/.config/agent/contexts/spec.md:ro,z" for a in args)
         assert "@/root/.config/agent/contexts/spec.md" in args
-        agents_md = (tmp_path / "state" / "prompts" / "pi-instructions.md").read_text()
+        agents_md = (tmp_path / "state" / "pi" / ".instructions.md").read_text()
         assert "@/root/.config/agent/contexts/spec.md" in agents_md
 
     def test_run_agent_pi_bash_does_not_pass_at_args(self, tmp_path, monkeypatch):
@@ -329,7 +363,7 @@ class TestOpencodeSkillAndInstructions:
         assert any(a.endswith("/root/.config/opencode/AGENTS.md:ro,z") for a in args)
 
         # Generated AGENTS.md points at the opencode skill path
-        agents_md = tmp_path / "state" / "prompts" / "opencode-instructions.md"
+        agents_md = tmp_path / "state" / "opencode" / ".instructions.md"
         content = agents_md.read_text()
         assert "ephemeral-git-workflow" in content
         assert "/root/.config/opencode/skills/ephemeral-git-workflow/SKILL.md" in content
