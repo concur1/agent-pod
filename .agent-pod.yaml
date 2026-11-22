@@ -52,6 +52,11 @@ profiles:
         name: insights-reports
         permissions: rw
         description: insights reports (host passthrough; /insights writes here so the HTML lands on the host)
+  # `ap review` / `ap run --task --verify --review`; always runs read-only with
+  # network access to its model API only.
+  reviewer:
+    agent: claude
+    extra_args: [--model, claude-opus-5-5]
 ephemeral: true
 # Egress allowlist (default mode): LLM providers used by the pi profiles. A
 # profile setting its own `network.allow` would replace this list.
