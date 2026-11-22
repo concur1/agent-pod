@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 
 def expand_host_path(source: str) -> Path:
@@ -227,6 +227,64 @@ class ReviewOverrides(BaseModel):
     timeout: Duration | None = Field(
         default=None, examples=["20m"], description=_REVIEW_TIMEOUT_DOC
     )
+
+
+Tier = Literal["low", "medium", "high"]
+TIERS: tuple[Tier, ...] = ("low", "medium", "high")
+
+_RISK_RULE_DOC = (
+    "Plain-language descriptions of changes that are {tier} risk. An agent judges "
+    "each change against all the rules and picks the tier; with no rules it uses "
+    "its own judgement."
+)
+
+
+class RiskConfig(BaseModel):
+    """How risky a change is, judged by an agent against the project's own rules.
+
+    Read from the mainline branch's `.agent-pod.yaml` (plus the global config),
+    never from the working tree or an agent's branch, so an agent can't rewrite
+    the rules it is judged by.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    high: list[str] = Field(
+        default_factory=list,
+        examples=[["anything that touches security: authentication, secrets, permissions"]],
+        description=_RISK_RULE_DOC.format(tier="high"),
+    )
+    medium: list[str] = Field(
+        default_factory=list,
+        examples=[["changes to public APIs or the config format"]],
+        description=_RISK_RULE_DOC.format(tier="medium"),
+    )
+    low: list[str] = Field(
+        default_factory=list,
+        examples=[["documentation and tests-only changes"]],
+        description=_RISK_RULE_DOC.format(tier="low"),
+    )
+    profile: str | None = Field(
+        default=None,
+        examples=["reviewer"],
+        description=(
+            "Profile whose agent assesses the risk; default: `review.profile`. It runs "
+            "locked down like the reviewer, as its own `<session>-risk` session."
+        ),
+    )
+    timeout: Duration = Field(
+        default="20m", examples=["20m"], description="Time limit for one assessment; `0` for none."
+    )
+
+    def numbered(self) -> list[tuple[int, Tier, str]]:
+        """Every rule as (number, tier, text), high first, numbered from 1."""
+        by_tier: list[tuple[Tier, list[str]]] = [
+            ("high", self.high),
+            ("medium", self.medium),
+            ("low", self.low),
+        ]
+        ordered = [(tier, rule) for tier, rules in by_tier for rule in rules]
+        return [(n, tier, rule) for n, (tier, rule) in enumerate(ordered, 1)]
 
 
 class HeadlessConfig(BaseModel):
@@ -766,6 +824,16 @@ class UserConfig(ProfileConfig):
         examples=["fixes"],
         description="Default profile name for `ap run`/`plan`.",
     )
+    risk: RiskConfig | None = Field(
+        default=None,
+        examples=[{"high": ["anything that touches security"], "low": ["docs-only changes"]}],
+        description=(
+            "Risk rules an agent judges each change against (`ap risk`, and after a "
+            "passing `ap run --task --verify`). Top level only, and read from the "
+            "mainline branch's copy of the project config — editing it in a working "
+            "tree or branch has no effect until it is merged."
+        ),
+    )
     profiles: dict[str, ProfileConfig] = Field(
         default_factory=dict,
         examples=[{"fixes": {"agent": "pi", "extra_args": ["--no-approval"]}}],
@@ -782,7 +850,7 @@ class UserConfig(ProfileConfig):
         exists, incl. a `default` profile) overrides per key. Result is a full
         `ProfileConfig` that resolves into a concrete `AgentConfig`.
         """
-        baseline = self.model_dump(exclude_none=True, exclude={"profile", "profiles"})
+        baseline = self.model_dump(exclude_none=True, exclude={"profile", "profiles", "risk"})
         return ProfileConfig.model_validate(baseline).merged_with(
             self.profiles.get(name, ProfileConfig())
         )

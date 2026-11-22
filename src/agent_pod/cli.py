@@ -14,7 +14,7 @@ from agent_pod.config import (
 )
 from agent_pod.container import run_agent
 from agent_pod.container.run_result import OUTPUT_LOG, RESULT_FILE, TASK_FILE, find_runs, follow
-from agent_pod.container.runner import review_branch, verify_branch
+from agent_pod.container.runner import review_branch, risk_branch, verify_branch
 from agent_pod.container.session_repo import sidecar_name
 from agent_pod.container.verify import branch_profile_session, list_branches, session_branches
 from agent_pod.log import configure_logging
@@ -372,16 +372,25 @@ def _branch_target(args: argparse.Namespace) -> tuple[str, str, ProfileConfig, s
     return branch, session, eff, _resolve_agent(args.agent, eff, args.subcommand)
 
 
+def _review_task(args: argparse.Namespace, session: str) -> str | None:
+    """The task a change is judged against: --task-file, else the session's latest run."""
+    if args.task_file is not None:
+        return _task_text(args)
+    runs = find_runs(_state_dir(), None, session)
+    return (runs[-1] / TASK_FILE).read_text() if runs else None
+
+
 def cmd_review(args: argparse.Namespace) -> None:
     """`ap review` — have the review profile's agent review a session branch."""
     branch, session, eff, agent = _branch_target(args)
-    task = None
-    if args.task_file is not None:
-        task = _task_text(args)
-    else:
-        runs = find_runs(_state_dir(), None, session)
-        task = (runs[-1] / TASK_FILE).read_text() if runs else None
-    review_branch(agent, session, branch, eff, task)
+    review_branch(agent, session, branch, eff, _review_task(args, session))
+
+
+def cmd_risk(args: argparse.Namespace) -> None:
+    """`ap risk` — the tier the risk assessor gives a session branch, on stdout."""
+    branch, session, eff, agent = _branch_target(args)
+    result = risk_branch(agent, session, branch, eff, _review_task(args, session))
+    print(result.model_dump_json(indent=2) if args.json else result.tier)
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -895,6 +904,36 @@ def main() -> None:
         help="The task the change was for (default: the session's latest task run, if any).",
     )
 
+    risk_parser = subparsers.add_parser(
+        "risk",
+        parents=[_VERBOSE],
+        help="Have an agent judge a session branch's risk tier against the project's risk rules",
+    )
+    risk_parser.add_argument(
+        "session",
+        nargs="?",
+        default=None,
+        help="Session whose agent/<profile>/<session>/main branch to assess.",
+    )
+    risk_parser.add_argument(
+        "--branch", default=None, help="Assess this branch instead of a session's."
+    )
+    risk_parser.add_argument(
+        "--agent",
+        choices=get_all_agent_names(),
+        default=None,
+        help="Agent of the session's profile (for its `review` config).",
+    )
+    risk_parser.add_argument(
+        "--task-file",
+        metavar="PATH",
+        default=None,
+        help="The task the change was for (default: the session's latest task run, if any).",
+    )
+    risk_parser.add_argument(
+        "--json", action="store_true", help="Print the whole result as JSON instead of the tier."
+    )
+
     plan_parser = subparsers.add_parser(
         "plan",
         parents=[_VERBOSE, _TARGET_OPTIONS],
@@ -945,6 +984,8 @@ def main() -> None:
             cmd_verify(args)
         elif args.subcommand == "review":
             cmd_review(args)
+        elif args.subcommand == "risk":
+            cmd_risk(args)
         else:
             parser.print_help()
 

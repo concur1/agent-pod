@@ -48,6 +48,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `verify` | `VerifyOverrides \| null` | `null` | Checks `ap verify` runs on a session branch (see VerifyConfig). `commands`, `timeout` and `rounds` override separately. |
 | `review` | `ReviewOverrides \| null` | `null` | Agent review of a session branch (see ReviewConfig). `profile` and `timeout` override separately. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
+| `risk` | `RiskConfig \| null` | `null` | Risk rules an agent judges each change against (`ap risk`, and after a passing `ap run --task --verify`). Top level only, and read from the mainline branch's copy of the project config — editing it in a working tree or branch has no effect until it is merged. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
 
 ### `files` entries
@@ -97,6 +98,18 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 | `mode` | `allowlist \| full \| none \| null` | `null` | `allowlist` (default): the agent has no route out and no DNS; HTTP(S) goes through an egress proxy that only connects to the agent's `required_hosts` plus `allow`, and only to public addresses. `full`: unrestricted outbound network. `none`: no network at all. |
 | `allow` | `list[str] \| null` | `null` | Hosts the agent may reach in `allowlist` mode, on top of its `required_hosts`: exact hostnames or `*.domain` for any subdomain. Empty by default; a blocked request names the host to add here. Replaces (does not extend) the list from a lower layer, so a profile that sets it must repeat the top-level hosts it needs. |
 
+### `risk` entries
+
+`risk` holds the rules an agent judges each change's risk tier against. It is read from the mainline branch's committed `.agent-pod.yaml` (and the global config), never from a working tree or an agent's branch.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `high` | `list[str]` | `[]` | Plain-language descriptions of changes that are high risk. An agent judges each change against all the rules and picks the tier; with no rules it uses its own judgement. |
+| `medium` | `list[str]` | `[]` | Plain-language descriptions of changes that are medium risk. An agent judges each change against all the rules and picks the tier; with no rules it uses its own judgement. |
+| `low` | `list[str]` | `[]` | Plain-language descriptions of changes that are low risk. An agent judges each change against all the rules and picks the tier; with no rules it uses its own judgement. |
+| `profile` | `str \| null` | `null` | Profile whose agent assesses the risk; default: `review.profile`. It runs locked down like the reviewer, as its own `<session>-risk` session. |
+| `timeout` | `str` | `"20m"` | Time limit for one assessment; `0` for none. |
+
 ### `verify` entries
 
 `verify` declares the checks `ap verify` / `ap run --task --verify` run on a session branch.
@@ -106,6 +119,15 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 | `commands` | `list[str] \| null` | `null` | Shell commands `ap verify` runs, in order, on a fresh export of the session branch in a container without the agent (e.g. `make check`, `make test`). Every command runs; verify passes only if all exit 0. Read from the host's config, never from the agent's branch. Unset: `ap verify` refuses to run. |
 | `timeout` | `str \| null` | `null` | Time limit for the whole verify run (`30s`, `45m`, `2h`; `0` for none). |
 | `rounds` | `int \| null` | `null` | Attempts `ap run --task --verify` makes: after a failed verify the same session is resumed with the failures as its next task, until verify passes, the task fails, or this many rounds ran. `--rounds` overrides it. |
+
+### `review` entries
+
+`review` picks the profile that reviews a session branch, and its time limit.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `profile` | `str \| null` | `null` | Profile whose agent reviews a session branch (`ap review`, `ap run --task --verify --review`): its agent, model (`extra_args`) and `prompt` apply, but it always runs with network access to its model API only, the code read-only, and its own `<session>-review` state. |
+| `timeout` | `str \| null` | `null` | Time limit for one review (`30s`, `45m`, `2h`; `0` for none). |
 <!-- generated:config-keys:end -->
 
 

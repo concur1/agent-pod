@@ -18,6 +18,8 @@ from typing import Annotated, Literal, TextIO
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from agent_pod.types import Tier
+
 RUNS_DIR = ".runs"
 TASK_FILE = "task.md"
 OUTPUT_LOG = "output.log"
@@ -118,6 +120,49 @@ class Findings(BaseModel):
     findings: list[Finding] = Field(default_factory=list, max_length=100)
 
 
+class RiskCitation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule: int = Field(ge=1)
+    evidence: LongText = ""
+
+
+class RiskAnswer(BaseModel):
+    """The assessor's `risk.json`: untrusted, parsed strictly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tier: Tier
+    rationale: LongText
+    matched: list[RiskCitation] = Field(default_factory=list, max_length=50)
+
+
+class RiskMatch(BaseModel):
+    rule: int
+    tier: Tier
+    text: str
+    evidence: str
+
+
+class RiskResult(BaseModel):
+    status: Literal["assessed", "error", "timeout"]
+    tier: Tier  # "high" whenever the assessment can't be used
+    branch: str
+    sha: str | None
+    rules_source: str
+    rationale: str | None = None
+    matched: list[RiskMatch] = []
+    message: str | None = None
+    agent: str | None = None
+    profile: str | None = None
+    started: datetime
+    ended: datetime
+    duration_s: float
+    timeout_s: int
+    exit_code: int | None = None
+    egress_denied: list[DeniedEntry] = []
+
+
 class ReviewResult(BaseModel):
     status: ReviewStatus
     branch: str
@@ -170,6 +215,7 @@ class RunResult(BaseModel):
     usage: Usage | None = None
     verify: VerifyResult | None = None
     review: ReviewResult | None = None
+    risk: RiskResult | None = None
     rounds: list[RoundResult] = []
     stop_reason: StopReason | None = None
 

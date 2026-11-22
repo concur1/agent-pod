@@ -7,13 +7,14 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from agent_pod.config import get_effective_agent_config, get_user_config
+from agent_pod.config import get_effective_agent_config, get_global_user_config, get_user_config
+from agent_pod.config.loader import CONFIG_NAME
 from agent_pod.container.builder import build_image, ensure_egress_image, image_exists
 from agent_pod.container.cleanup import cleanup_stale_container, container_running
 from agent_pod.container.egress import (
@@ -42,9 +43,17 @@ from agent_pod.container.review import (
     prepare_bundle,
     read_findings,
     review_exit_code,
-    review_session,
     review_status,
     review_task,
+)
+from agent_pod.container.risk import (
+    RISK_DIR,
+    RISK_FILE,
+    RiskError,
+    committed_config,
+    read_answer,
+    risk_rules,
+    risk_task,
 )
 from agent_pod.container.run_result import (
     OUTPUT_LOG,
@@ -53,9 +62,10 @@ from agent_pod.container.run_result import (
     TASK_FILE,
     TIMEOUT_EXIT_CODE,
     DeniedEntry,
-    Findings,
     ReviewResult,
     ReviewStatus,
+    RiskMatch,
+    RiskResult,
     RoundResult,
     RunResult,
     StopReason,
@@ -102,6 +112,8 @@ from agent_pod.types import (
     FileMount,
     ProfileConfig,
     ReviewConfig,
+    RiskConfig,
+    Tier,
     expand_host_path,
     parse_duration,
 )
@@ -441,9 +453,9 @@ def _instructions_content(
             [
                 "## Review",
                 "",
-                "You are running unattended as a code reviewer: nobody will answer "
-                "questions. The code is read-only and nothing you change is kept; your "
-                f"only output is the findings file your prompt describes, in `{OUT_CONTAINER}`.",
+                "You are running unattended to assess another agent's change: nobody will "
+                "answer questions. The code is read-only and nothing you change is kept; your "
+                f"only output is the file your prompt describes, in `{OUT_CONTAINER}`.",
                 "",
             ]
         )
@@ -1102,6 +1114,7 @@ def run_agent(
         print("Error: --review runs after --verify; add --verify.", file=sys.stderr)
         raise SystemExit(2)
     reviewer = resolve_reviewer(config.review) if review else None
+    risk = risk_setup(Path.cwd(), config.review, configured_only=not review) if verify else None
 
     missing = missing_passthrough_envs(config, os.environ)
     if missing:
@@ -1183,6 +1196,19 @@ def run_agent(
             if reason is not None or last.verify is None:
                 break
             round_task = next_task(task, last, run.dir / VERIFY_LOG, round_no + 1, run.rounds_max)
+        if risk is not None and reason in ("passed", "approved") and run.repo is not None:
+            run.risk = run_risk(
+                setup=risk,
+                cwd=launch.cwd,
+                branch=run.repo.branch,
+                base=run.repo.base,
+                task=task,
+                verify=run.rounds[-1].verify,
+                dirs=ReviewDirs(run.dir / "risk"),
+                session=session,
+                log_path=run.dir / OUTPUT_LOG,
+                header="\n=== agent-pod: risk ===\n",
+            )
     finally:
         if run.rounds:
             _write_result(run, launch, reason)
@@ -1217,6 +1243,7 @@ class TaskRun:
     rounds_max: int
     rounds: list[RoundResult] = field(default_factory=list)
     repo: EphemeralRepo | None = None
+    risk: RiskResult | None = None
 
 
 def _round_task_file(run: TaskRun, round_no: int) -> Path:
@@ -1458,6 +1485,7 @@ def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> No
         usage=total_usage([r.usage for r in run.rounds]),
         verify=last.verify,
         review=last.review,
+        risk=run.risk,
         rounds=run.rounds,
         stop_reason=reason,
     )
@@ -1476,6 +1504,8 @@ def _write_result(run: TaskRun, launch: Launch, reason: StopReason | None) -> No
         )
     if last.review is not None:
         print(_review_line(last.review), file=sys.stderr)
+    if run.risk is not None:
+        print(_risk_line(run.risk), file=sys.stderr)
     print(f"Result: {run.dir / RESULT_FILE}", file=sys.stderr)
 
 
@@ -1594,36 +1624,162 @@ def verify_branch(
 
 
 @dataclass(frozen=True)
-class Reviewer:
-    """The review profile as it runs (see `locked_down`)."""
+class Assessor:
+    """A locked-down agent that judges a branch (see `locked_down`): a reviewer or risk."""
 
+    kind: str  # "review" | "risk": its session suffix, `<session>-<kind>`
     profile: str
     agent: str
     user_cfg: ProfileConfig
     timeout_s: int
 
 
-def resolve_reviewer(review: ReviewConfig) -> Reviewer:
-    """The configured review profile, or exit 2 naming the config to add."""
+def resolve_assessor(kind: str, profile_name: str, timeout: str, key: str) -> Assessor:
+    """The configured profile for `kind`, or exit 2 naming the config to add."""
     user = get_user_config()
-    if review.profile not in user.profiles:
+    if profile_name not in user.profiles:
         print(
-            f"Error: the review profile '{review.profile}' isn't defined. Add it to "
-            f".agent-pod.yaml, e.g.\n\nprofiles:\n  {review.profile}:\n    agent: claude\n"
+            f"Error: the {key} profile '{profile_name}' isn't defined. Add it to "
+            f".agent-pod.yaml, e.g.\n\nprofiles:\n  {profile_name}:\n    agent: claude\n"
             "    extra_args: [--model, claude-opus-5-5]\n",
             file=sys.stderr,
         )
         raise SystemExit(2)
-    profile = locked_down(user.effective(review.profile))
+    profile = locked_down(user.effective(profile_name))
     agent = profile.agent
     if agent is None or not get_effective_agent_config(agent, profile).headless.args:
         print(
-            f"Error: the review profile '{review.profile}' needs an `agent` with a headless "
+            f"Error: the {key} profile '{profile_name}' needs an `agent` with a headless "
             "mode (claude, pi or opencode).",
             file=sys.stderr,
         )
         raise SystemExit(2)
-    return Reviewer(review.profile, agent, profile, parse_duration(review.timeout))
+    return Assessor(kind, profile_name, agent, profile, parse_duration(timeout))
+
+
+def resolve_reviewer(review: ReviewConfig) -> Assessor:
+    return resolve_assessor("review", review.profile, review.timeout, "review")
+
+
+@dataclass(frozen=True)
+class RiskSetup:
+    """The rules (from the mainline + global config) and who judges them."""
+
+    rules: RiskConfig
+    source: str
+    error: str | None  # the rules can't be read: the tier is high without an assessment
+    assessor: Assessor
+
+
+def risk_setup(cwd: Path, review: ReviewConfig, configured_only: bool = False) -> RiskSetup | None:
+    """Load the risk rules and resolve their assessor (exit 2 if its profile is missing).
+
+    `configured_only`: None when no `risk:` block is configured anywhere.
+    """
+    try:
+        rules, source = load_risk_rules(cwd)
+        error = None
+    except RiskError as problem:
+        rules, source, error = RiskConfig(), "invalid", str(problem)
+    if configured_only and source == "none":
+        return None
+    profile = rules.profile or review.profile
+    assessor = resolve_assessor("risk", profile, rules.timeout, "risk")
+    return RiskSetup(rules, source, error, assessor)
+
+
+@dataclass
+class Assessment:
+    """What the host observed of one locked-down run; `error` when it never ran."""
+
+    sha: str | None = None
+    base: str | None = None
+    exit_code: int | None = None
+    timed_out: bool = False
+    egress_denied: list[DeniedEntry] = field(default_factory=list)
+    error: str | None = None
+
+
+def _assess(
+    *,
+    assessor: Assessor,
+    cwd: Path,
+    branch: str,
+    base: str | None,
+    task: str | None,
+    verify: VerifyResult | None,
+    dirs: ReviewDirs,
+    session: str,
+    log_path: Path,
+    header: str,
+    prompt: Callable[[str, str], str],
+) -> Assessment:
+    """Run `assessor` on `branch` with `prompt(base, sha)`; its answer is left in `dirs.out`."""
+    seen = Assessment()
+    try:
+        seen.sha = branch_sha(cwd, branch)
+        seen.base = base or merge_base(cwd, seen.sha)
+        if seen.base is None:
+            seen.error = f"no merge base between HEAD and {branch}"
+            return seen
+        prepare_bundle(cwd, dirs, seen.base, seen.sha, task, verify)
+    except VerifyError as error:
+        seen.error = str(error)
+        return seen
+
+    asession = f"{session}-{assessor.kind}"
+    config = get_effective_agent_config(assessor.agent, assessor.user_cfg)
+    instance_name = get_instance_name(config, asession)
+    if container_running(instance_name):
+        seen.error = f"already running as '{instance_name}'"
+        return seen
+    cleanup_stale_container(instance_name)
+    if not image_exists(config.image_tag):
+        build_image(assessor.agent, config, None)
+    ensure_egress_image()
+    resolved = resolve_run(
+        agent_name=assessor.agent,
+        session=asession,
+        profile=assessor.profile,
+        cwd=cwd,
+        user_cfg=assessor.user_cfg,
+        prepare_state=True,
+        review_dirs=dirs,
+    )
+    config = resolved.config
+    egress = start_egress(instance_name, config.allowed_hosts, egress_log_dir(resolved.state_dir))
+    command = _podman_command(
+        agent_name=assessor.agent,
+        config=config,
+        instance_name=instance_name,
+        session=asession,
+        use_bash=False,
+        extra_args=substitute_task(config.headless.args, prompt(seen.base, seen.sha))
+        + (assessor.user_cfg.extra_args or []),
+        env=os.environ,
+        mounts=resolved.mounts,
+        internal_env={**proxy_env(egress), **config.headless.env},
+        network_args=agent_network_args("allowlist", egress),
+        tty=False,
+    )
+    print(
+        f"{assessor.kind.capitalize()} by {assessor.agent} (profile '{assessor.profile}') "
+        f"of {branch} …",
+        file=sys.stderr,
+    )
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a") as log:
+        log.write(header)
+    try:
+        seen.exit_code, seen.timed_out = _run_task(
+            command, instance_name, log_path, assessor.timeout_s
+        )
+    finally:
+        _finish_egress(egress)
+        shutil.rmtree(dirs.src, ignore_errors=True)
+        denied = read_denied(egress.log_dir)
+        seen.egress_denied = [DeniedEntry(kind=d.kind, host=d.host, count=d.count) for d in denied]
+    return seen
 
 
 def _review_line(review: ReviewResult) -> str:
@@ -1637,7 +1793,7 @@ def _review_line(review: ReviewResult) -> str:
 
 def run_review(
     *,
-    reviewer: Reviewer,
+    reviewer: Assessor,
     cwd: Path,
     branch: str,
     base: str | None,
@@ -1650,94 +1806,142 @@ def run_review(
 ) -> ReviewResult:
     """Review `branch` with the reviewer profile; review.json goes to `dirs.root`."""
     started = now()
-    sha: str | None = None
-    exit_code: int | None = None
-    egress: Egress | None = None
-
-    def result(
-        status: ReviewStatus, findings: Findings | None = None, message: str | None = None
-    ) -> ReviewResult:
-        ended = now()
-        review = ReviewResult(
-            status=status,
-            branch=branch,
-            sha=sha,
-            started=started,
-            ended=ended,
-            duration_s=round((ended - started).total_seconds(), 1),
-            timeout_s=reviewer.timeout_s,
-            agent=reviewer.agent,
-            profile=reviewer.profile,
-            exit_code=exit_code,
-            findings=findings,
-            message=message,
-            egress_denied=[
-                DeniedEntry(kind=d.kind, host=d.host, count=d.count)
-                for d in (read_denied(egress.log_dir) if egress is not None else [])
-            ],
-        )
-        dirs.root.mkdir(parents=True, exist_ok=True)
-        (dirs.root / REVIEW_FILE).write_text(review.model_dump_json(indent=2) + "\n")
-        print(_review_line(review), file=sys.stderr)
-        return review
-
-    try:
-        sha = branch_sha(cwd, branch)
-        base = base or merge_base(cwd, sha)
-        if base is None:
-            return result("error", message=f"no merge base between HEAD and {branch}")
-        prepare_bundle(cwd, dirs, base, sha, task, verify)
-    except VerifyError as error:
-        return result("error", message=str(error))
-
-    rsession = review_session(session)
-    config = get_effective_agent_config(reviewer.agent, reviewer.user_cfg)
-    instance_name = get_instance_name(config, rsession)
-    if container_running(instance_name):
-        return result("error", message=f"a review is already running as '{instance_name}'")
-    cleanup_stale_container(instance_name)
-    if not image_exists(config.image_tag):
-        build_image(reviewer.agent, config, None)
-    ensure_egress_image()
-    resolved = resolve_run(
-        agent_name=reviewer.agent,
-        session=rsession,
-        profile=reviewer.profile,
+    seen = _assess(
+        assessor=reviewer,
         cwd=cwd,
-        user_cfg=reviewer.user_cfg,
-        prepare_state=True,
-        review_dirs=dirs,
+        branch=branch,
+        base=base,
+        task=task,
+        verify=verify,
+        dirs=dirs,
+        session=session,
+        log_path=log_path,
+        header=header,
+        prompt=lambda base, sha: review_task(branch, base, sha),
     )
-    config = resolved.config
-    egress = start_egress(instance_name, config.allowed_hosts, egress_log_dir(resolved.state_dir))
-    command = _podman_command(
-        agent_name=reviewer.agent,
-        config=config,
-        instance_name=instance_name,
-        session=rsession,
-        use_bash=False,
-        extra_args=substitute_task(config.headless.args, review_task(branch, base, sha))
-        + (reviewer.user_cfg.extra_args or []),
-        env=os.environ,
-        mounts=resolved.mounts,
-        internal_env={**proxy_env(egress), **config.headless.env},
-        network_args=agent_network_args("allowlist", egress),
-        tty=False,
+    findings, problem = None, seen.error
+    if seen.error is None:
+        findings, problem = (
+            (None, "the review timed out") if seen.timed_out else read_findings(dirs.out)
+        )
+    status: ReviewStatus = "error" if seen.error else review_status(findings, seen.timed_out)
+    ended = now()
+    review = ReviewResult(
+        status=status,
+        branch=branch,
+        sha=seen.sha,
+        started=started,
+        ended=ended,
+        duration_s=round((ended - started).total_seconds(), 1),
+        timeout_s=reviewer.timeout_s,
+        agent=reviewer.agent,
+        profile=reviewer.profile,
+        exit_code=seen.exit_code,
+        findings=findings,
+        message=problem,
+        egress_denied=seen.egress_denied,
     )
-    print(
-        f"Review by {reviewer.agent} (profile '{reviewer.profile}') of {branch} …",
-        file=sys.stderr,
+    dirs.root.mkdir(parents=True, exist_ok=True)
+    (dirs.root / REVIEW_FILE).write_text(review.model_dump_json(indent=2) + "\n")
+    print(_review_line(review), file=sys.stderr)
+    return review
+
+
+def _risk_line(risk: RiskResult) -> str:
+    cited = "; ".join(f"rule {m.rule}: {m.text}" for m in risk.matched)
+    detail = f" ({cited})" if cited else ""
+    problem = f" — {risk.message}" if risk.message else ""
+    return f"Risk {risk.tier}{detail}{problem}"
+
+
+def load_risk_rules(cwd: Path) -> tuple[RiskConfig, str]:
+    """The risk rules from the global config and the mainline's committed config.
+
+    Raises:
+        RiskError: If either can't be read.
+    """
+    global_cfg = get_global_user_config()
+    mainline = _mainline_branch(cwd)
+    main_config = committed_config(cwd, mainline) if mainline else None
+    sources = [f"{mainline}:{CONFIG_NAME}"] if main_config is not None else []
+    if global_cfg.risk is not None:
+        sources.insert(0, "global config")
+    rules = risk_rules(
+        global_cfg.risk.model_dump(exclude_unset=True) if global_cfg.risk else None, main_config
     )
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(log_path, "a") as log:
-        log.write(header)
+    return rules, " + ".join(sources) or "none"
+
+
+def run_risk(
+    *,
+    setup: RiskSetup,
+    cwd: Path,
+    branch: str,
+    base: str | None,
+    task: str | None,
+    verify: VerifyResult | None,
+    dirs: ReviewDirs,
+    session: str,
+    log_path: Path,
+    header: str = "",
+) -> RiskResult:
+    """Assess `branch`'s risk; risk-result.json goes to `dirs.root`. Unusable → high."""
+    started = now()
+    assessor, rules = setup.assessor, setup.rules
+    seen = Assessment(error=setup.error)
+    tier: Tier = "high"
+    rationale: str | None = None
+    matched: list[RiskMatch] = []
     try:
-        exit_code, timed_out = _run_task(command, instance_name, log_path, reviewer.timeout_s)
-    finally:
-        _finish_egress(egress)
-        shutil.rmtree(dirs.src, ignore_errors=True)
-    findings, problem = (None, "the review timed out") if timed_out else read_findings(dirs.out)
-    return result(review_status(findings, timed_out), findings, problem)
+        if seen.error is None:
+            seen = _assess(
+                assessor=assessor,
+                cwd=cwd,
+                branch=branch,
+                base=base,
+                task=task,
+                verify=verify,
+                dirs=dirs,
+                session=session,
+                log_path=log_path,
+                header=header,
+                prompt=lambda base, sha: risk_task(rules, branch, base, sha),
+            )
+        if seen.error is None and seen.timed_out:
+            seen.error = "the assessment timed out"
+        if seen.error is None:
+            tier, rationale, matched = read_answer(dirs.out, rules)
+    except RiskError as error:
+        seen.error = str(error)
+    ended = now()
+    status = "timeout" if seen.timed_out else "error" if seen.error else "assessed"
+    risk = RiskResult(
+        status=status,
+        tier="high" if seen.error else tier,
+        branch=branch,
+        sha=seen.sha,
+        rules_source=setup.source,
+        rationale=rationale,
+        matched=matched,
+        message=seen.error,
+        agent=assessor.agent,
+        profile=assessor.profile,
+        started=started,
+        ended=ended,
+        duration_s=round((ended - started).total_seconds(), 1),
+        timeout_s=assessor.timeout_s,
+        exit_code=seen.exit_code,
+        egress_denied=seen.egress_denied,
+    )
+    dirs.root.mkdir(parents=True, exist_ok=True)
+    (dirs.root / RISK_FILE).write_text(risk.model_dump_json(indent=2) + "\n")
+    print(_risk_line(risk), file=sys.stderr)
+    return risk
+
+
+def _assessor_out_dir(assessor: Assessor, session: str, kind_dir: str) -> Path:
+    state = agent_state_dir(assessor.agent, f"{session}-{assessor.kind}")
+    return state / kind_dir / stamp(now())
 
 
 def review_branch(
@@ -1751,7 +1955,7 @@ def review_branch(
     config = get_effective_agent_config(agent_name, user_cfg)
     reviewer = resolve_reviewer(config.review)
     sweep_orphan_egress(container_running)
-    out_dir = agent_state_dir(reviewer.agent, review_session(session)) / REVIEW_DIR / stamp(now())
+    out_dir = _assessor_out_dir(reviewer, session, REVIEW_DIR)
     result = run_review(
         reviewer=reviewer,
         cwd=Path.cwd(),
@@ -1765,3 +1969,31 @@ def review_branch(
     )
     print(f"Result: {out_dir / REVIEW_FILE}", file=sys.stderr)
     raise SystemExit(review_exit_code(result))
+
+
+def risk_branch(
+    agent_name: str,
+    session: str,
+    branch: str,
+    user_cfg: ProfileConfig | None = None,
+    task: str | None = None,
+) -> RiskResult:
+    """`ap risk`: assess `branch`'s risk with the configured assessor."""
+    config = get_effective_agent_config(agent_name, user_cfg)
+    setup = risk_setup(Path.cwd(), config.review)
+    assert setup is not None
+    sweep_orphan_egress(container_running)
+    out_dir = _assessor_out_dir(setup.assessor, session, RISK_DIR)
+    result = run_risk(
+        setup=setup,
+        cwd=Path.cwd(),
+        branch=branch,
+        base=None,
+        task=task,
+        verify=None,
+        dirs=ReviewDirs(out_dir),
+        session=session,
+        log_path=out_dir / OUTPUT_LOG,
+    )
+    print(f"Result: {out_dir / RISK_FILE}", file=sys.stderr)
+    return result

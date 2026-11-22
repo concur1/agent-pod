@@ -63,6 +63,7 @@ Common ones; agent-pod's `docs/reference/config.md` and the annotated
 | `resources` | Container limits for every run: `cpus`, `memory` (e.g. `4g`), `pids`. |
 | `task_timeout` | Time limit for `ap run --task` runs (`45m`, `2h`; `0` for none; default `60m`). |
 | `verify` | Checks `ap verify` / `ap run --task --verify` run on a session branch without the agent: `commands` (e.g. `[make check, make test]`), `timeout` (default `30m`) and `rounds` (attempts with `--verify`, default `3`). They run in the same image, so a check needing a tool (exit `127`) needs it in `extra_packages`. |
+| `risk` | Plain-language rules under `high` / `medium` / `low` that an agent judges each change's risk tier against (`ap risk`, and after a passing `--verify` run), plus `profile` and `timeout`. Top level only, and **read from the mainline branch's committed config**: editing it in a session has no effect until the user merges it. |
 | `review` | Agent review (`ap review`, `ap run --task --verify --review`): `profile` (default `reviewer`, must exist under `profiles`) and `timeout` (default `20m`). The reviewer always runs read-only with model-API-only network, whatever its profile's `network` says. |
 | `profile` / `profiles` | Default profile and named profile overlays. |
 | `image_tag`, `container_name`, `container_home`, `tmpfs_mounts` | Lower-level container settings. |

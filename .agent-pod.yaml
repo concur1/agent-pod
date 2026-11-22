@@ -67,6 +67,17 @@ network:
     - pypi.org          # uv: package index
     - files.pythonhosted.org  # uv: package downloads
     - releases.astral.sh  # uv: managed Python downloads (.python-version)
+# Risk rules an agent judges each change against (`ap risk`). Read from main's
+# committed copy of this file, so edits take effect once merged.
+risk:
+  high:
+    - "anything that could weaken the sandbox boundary: mounts, the egress proxy and allowlist, the session repo export, secrets or credentials reaching a container"
+    - "changes to how agent-written output is trusted (findings, risk answers, out files) or to the verify, review and risk gates themselves"
+    - any change you're unsure about
+  medium:
+    - changes to the config format, CLI behaviour, or what is recorded in result.json
+  low:
+    - documentation, comments and tests-only changes
 # `ap verify` / `ap run --task --verify`: checks run on a session branch in a
 # container without the agent.
 verify:

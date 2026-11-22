@@ -17,14 +17,16 @@ from agent_pod.container.run_result import (
     Finding,
     Findings,
     ReviewResult,
+    RiskResult,
     RoundResult,
     Usage,
     VerifyResult,
     now,
 )
 from agent_pod.container.runner import (
+    Assessor,
     Launch,
-    Reviewer,
+    RiskSetup,
     TaskRun,
     _launch,
     _run_podman,
@@ -44,6 +46,7 @@ from agent_pod.types import (
     PassthroughEnv,
     ProfileConfig,
     ResourcesConfig,
+    RiskConfig,
     VerifyOverrides,
 )
 
@@ -1653,7 +1656,7 @@ class TestVerifyLoop:
         if reviews is not None:
             monkeypatch.setattr(
                 "agent_pod.container.runner.resolve_reviewer",
-                lambda cfg: Reviewer("reviewer", "claude", ProfileConfig(), 60),
+                lambda cfg: Assessor("review", "reviewer", "claude", ProfileConfig(), 60),
             )
 
             def fake_review(**kw):
@@ -1681,6 +1684,7 @@ class TestVerifyLoop:
                 )
 
             monkeypatch.setattr("agent_pod.container.runner.run_review", fake_review)
+            monkeypatch.setattr("agent_pod.container.runner.risk_setup", lambda *a, **k: None)
 
         def fake_launch(launch, run, task, round_no):
             tasks.append(task)
@@ -1796,6 +1800,47 @@ class TestVerifyLoop:
         code, tasks, result = self._run(monkeypatch, tmp_path, ["passed"] * 3, reviews=["error"])
         assert code == 1 and len(tasks) == 1
         assert result["stop_reason"] == "review_unavailable"
+
+
+class TestRiskAfterTheLoop(TestVerifyLoop):
+    """A configured `risk:` is assessed once the loop ends with a passing verify."""
+
+    def _with_risk(self, monkeypatch, tmp_path, verify_statuses):
+        calls = []
+
+        def fake_run_risk(**kw):
+            calls.append(kw)
+            moment = now()
+            return RiskResult(
+                status="assessed",
+                tier="medium",
+                branch=kw["branch"],
+                sha="abc",
+                rules_source="main:.agent-pod.yaml",
+                started=moment,
+                ended=moment,
+                duration_s=0,
+                timeout_s=60,
+            )
+
+        assessor = Assessor("risk", "reviewer", "claude", ProfileConfig(), 60)
+        monkeypatch.setattr(
+            "agent_pod.container.runner.risk_setup",
+            lambda *a, **k: RiskSetup(RiskConfig(), "main:.agent-pod.yaml", None, assessor),
+        )
+        monkeypatch.setattr("agent_pod.container.runner.run_risk", fake_run_risk)
+        code, _, result = self._run(monkeypatch, tmp_path, verify_statuses)
+        return code, calls, result
+
+    def test_assessed_after_a_pass(self, tmp_path, monkeypatch):
+        code, calls, result = self._with_risk(monkeypatch, tmp_path, ["failed", "passed"])
+        assert code == 0 and len(calls) == 1
+        assert calls[0]["verify"].status == "passed"
+        assert result["risk"]["tier"] == "medium"
+
+    def test_not_assessed_when_verify_never_passed(self, tmp_path, monkeypatch):
+        code, calls, result = self._with_risk(monkeypatch, tmp_path, ["failed"] * 3)
+        assert code == 1 and calls == [] and result["risk"] is None
 
 
 class TestContinueArgs:

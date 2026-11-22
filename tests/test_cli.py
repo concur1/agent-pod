@@ -1034,3 +1034,20 @@ class TestReviewCommand(TestVerifyCommand):
         ):
             main()
         assert review.call_args.args[4] == "Spec"
+
+
+class TestRiskCommand(TestVerifyCommand):
+    """`ap risk` resolves branches like `ap verify` and prints the tier."""
+
+    def _main(self, *argv):
+        with (
+            patch.object(sys, "argv", ["ap", "risk", *argv]),
+            patch("agent_pod.cli.risk_branch") as risk,
+        ):
+            risk.return_value = MagicMock(tier="high")
+            main()
+        return risk.call_args.args[:4]
+
+    def test_prints_the_tier(self, project, capsys):
+        self._main("dev")
+        assert capsys.readouterr().out == "high\n"

@@ -66,6 +66,11 @@
 # review:
 #   profile: reviewer
 #   timeout: 20m
+# Risk rules an agent judges each change against (`ap risk`); read from the
+# mainline branch's committed copy of the project config, never a working tree.
+# risk:
+#   high: [anything that touches security: authentication, secrets, permissions]
+#   low: [documentation and tests-only changes]
 
 # profiles:
 #   readonly:
