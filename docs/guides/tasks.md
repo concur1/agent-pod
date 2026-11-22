@@ -169,6 +169,68 @@ Verify passed after 2/3 round(s) (passed)
   `verify_unavailable` when there was nothing to verify). Its top-level
   `usage` is summed over the rounds. `ap logs -f` follows all rounds.
 
+## Have an agent review the change
+
+Passing checks don't mean the change is right. `--review` adds a second
+agent — ideally a different model or harness — that reads the change once
+verify passes, and sends its serious findings back to the implementer.
+
+```yaml title=".agent-pod.yaml"
+review:
+  profile: reviewer       # (1)!
+  timeout: 20m
+profiles:
+  reviewer:
+    agent: claude
+    extra_args: [--model, claude-opus-5-5]
+    prompt: Pay particular attention to error handling.   # (2)!
+```
+
+1. Any profile; default `reviewer`. `ap` refuses to start a review when it
+   isn't defined.
+2. Optional; added to the generated instructions, on top of the built-in review
+   prompt.
+
+```sh
+ap run --task "Fix the flaky test" --verify --review
+ap review crisp-lamp                                   # (1)!
+```
+
+1. Review any session branch at any time, against the session's latest task
+   (or `--task-file`). Results go to `.review/<UTC timestamp>/` in the
+   `<session>-review` state dir.
+
+```text
+Review by claude (profile 'reviewer') of agent/fixes/crisp-lamp/main …
+Review changes_requested (1 major, 2 nit)
+Round 3/3: resuming session 'crisp-lamp' with the verify failures.
+```
+
+What the reviewer gets, and what counts:
+
+- **Read-only access**: the branch's committed tree as its working directory,
+  and under `/run/agent-pod/review/` the diff from where the session started,
+  the task, and the verify result. No `.git`, no session repo, none of the
+  implementer's state; its own state lives in a separate `<session>-review`
+  session.
+- **Network to its model API only** — the harness's `required_hosts` — whatever
+  the reviewer profile's `network` says.
+- **One output**: `findings.json` in its only writable dir,
+  `/run/agent-pod/out/`: a `verdict`, a `summary`, and `findings`, each with a
+  `severity` (`blocker`, `major`, `minor`, `nit`), `title`, and optional
+  `file`, `line` and `detail`. The host reads it as untrusted input — no
+  symlinks, a size limit, no unknown keys — and anything missing or malformed
+  makes the review an `error`, never an approval.
+- **Only blocker and major findings count**: they make the status
+  `changes_requested` and become the next round's task (minor ones are passed
+  along as optional); with none, the review is `approved`.
+
+In the loop, review rounds count towards `verify.rounds`. A round whose verify
+fails gets no review; the next round fixes the checks first. The loop stops
+with `approved`, or with `review_unavailable` when the review errored or timed
+out; `result.json` records each round's `review`, and the reviewer's output is
+in `output.log` under `=== agent-pod: review (round n) ===`.
+
 ## Set limits
 
 ```yaml title=".agent-pod.yaml"

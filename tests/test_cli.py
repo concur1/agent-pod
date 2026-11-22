@@ -886,6 +886,7 @@ class TestRunTask:
         assert self._main("run", "--task", "t")["verify"] is False
         kwargs = self._main("run", "--task", "t", "--rounds", "2")
         assert (kwargs["verify"], kwargs["rounds"]) == (True, 2)
+        assert self._main("run", "--task", "t", "--verify", "--review")["review"] is True
 
     def test_interactive_run_has_no_task(self, project):
         kwargs = self._main("run")
@@ -900,6 +901,7 @@ class TestRunTask:
             (["--timeout", "5m"], "only applies to --task"),
             (["--verify"], "only apply to --task"),
             (["--rounds", "2"], "only apply to --task"),
+            (["--review"], "--review only applies to --task"),
             (["--task", "t", "--rounds", "0"], "at least 1"),
         ],
     )
@@ -1000,3 +1002,35 @@ class TestVerifyCommand:
             self._main(*argv)
         assert excinfo.value.code == 2
         assert message in capsys.readouterr().err
+
+
+class TestReviewCommand(TestVerifyCommand):
+    """`ap review` resolves branches like `ap verify`, plus the task it reviews against."""
+
+    def _main(self, *argv):
+        with (
+            patch.object(sys, "argv", ["ap", "review", *argv]),
+            patch("agent_pod.cli.review_branch") as review,
+        ):
+            main()
+        return review.call_args.args[:4]
+
+    def test_task_defaults_to_the_sessions_latest_run(self, project):
+        run = project / ".config" / "container-agents" / "pi" / "dev" / ".runs" / "20260101T000000Z"
+        run.mkdir(parents=True)
+        (run / "task.md").write_text("Fix add")
+        with (
+            patch.object(sys, "argv", ["ap", "review", "dev"]),
+            patch("agent_pod.cli.review_branch") as review,
+        ):
+            main()
+        assert review.call_args.args[4] == "Fix add"
+
+    def test_task_file(self, project):
+        (project / "spec.md").write_text("Spec")
+        with (
+            patch.object(sys, "argv", ["ap", "review", "dev", "--task-file", "spec.md"]),
+            patch("agent_pod.cli.review_branch") as review,
+        ):
+            main()
+        assert review.call_args.args[4] == "Spec"

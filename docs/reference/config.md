@@ -46,6 +46,7 @@ The top level of a config file accepts every key below; all but `profile`/`profi
 | `task_timeout` | `str \| null` | `null` | Time limit for `ap run --task` (`30s`, `45m`, `2h`; `0` for none). Default 60m; `--timeout` overrides it. |
 | `network` | `NetworkOverrides \| null` | `null` | Sandbox egress (see NetworkConfig). `mode` and `allow` override separately, so a profile can switch `mode` and keep the top-level `allow`. |
 | `verify` | `VerifyOverrides \| null` | `null` | Checks `ap verify` runs on a session branch (see VerifyConfig). `commands`, `timeout` and `rounds` override separately. |
+| `review` | `ReviewOverrides \| null` | `null` | Agent review of a session branch (see ReviewConfig). `profile` and `timeout` override separately. |
 | `profile` | `str \| null` | `null` | Default profile name for `ap run`/`plan`. |
 | `profiles` | `dict[str, ProfileConfig]` | `{}` | Named profiles: overrides on top of the top-level defaults, plus the `agent/<profile>/<id>` branch namespace for auto-generated sessions. |
 
