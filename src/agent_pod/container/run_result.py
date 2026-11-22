@@ -55,6 +55,8 @@ class CommandResult(BaseModel):
     command: str
     exit_code: int | None  # None: not run, the verify timeout came first
     duration_s: float
+    log_start: int = 0  # byte range of the command's output in verify.log
+    log_end: int = 0
 
 
 class VerifyResult(BaseModel):
@@ -69,6 +71,22 @@ class VerifyResult(BaseModel):
     commands: list[CommandResult]
     message: str | None = None
     egress_denied: list[DeniedEntry] = []
+
+
+StopReason = Literal["passed", "rounds_exhausted", "task_failed", "verify_unavailable"]
+
+
+class RoundResult(BaseModel):
+    round: int
+    status: Status
+    exit_code: int | None
+    started: datetime
+    ended: datetime
+    duration_s: float
+    task_file: str
+    egress_denied: list[DeniedEntry]
+    usage: Usage | None = None
+    verify: VerifyResult | None = None
 
 
 class RunResult(BaseModel):
@@ -87,10 +105,21 @@ class RunResult(BaseModel):
     egress_denied: list[DeniedEntry]
     usage: Usage | None = None
     verify: VerifyResult | None = None
+    rounds: list[RoundResult] = []
+    stop_reason: StopReason | None = None
 
 
 def stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime(_STAMP)
+
+
+def merge_denials(rounds: list[list[DeniedEntry]]) -> list[DeniedEntry]:
+    """Egress denials over several rounds, counts summed per (kind, host)."""
+    counts: dict[tuple[str, str], int] = {}
+    for entries in rounds:
+        for entry in entries:
+            counts[(entry.kind, entry.host)] = counts.get((entry.kind, entry.host), 0) + entry.count
+    return [DeniedEntry(kind=k, host=h, count=c) for (k, h), c in counts.items()]
 
 
 def run_dir_for(state_dir: Path, started: datetime) -> Path:

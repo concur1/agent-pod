@@ -62,7 +62,7 @@ Common ones; agent-pod's `docs/reference/config.md` and the annotated
 | `network` | Egress: `mode` (`allowlist` default, `full`, `none`) and `allow` (extra hosts). See below. |
 | `resources` | Container limits for every run: `cpus`, `memory` (e.g. `4g`), `pids`. |
 | `task_timeout` | Time limit for `ap run --task` runs (`45m`, `2h`; `0` for none; default `60m`). |
-| `verify` | Checks `ap verify` / `ap run --task --verify` run on a session branch without the agent: `commands` (e.g. `[make check, make test]`) and `timeout` (default `30m`). They run in the same image, so a check needing a tool (exit `127`) needs it in `extra_packages`. |
+| `verify` | Checks `ap verify` / `ap run --task --verify` run on a session branch without the agent: `commands` (e.g. `[make check, make test]`), `timeout` (default `30m`) and `rounds` (attempts with `--verify`, default `3`). They run in the same image, so a check needing a tool (exit `127`) needs it in `extra_packages`. |
 | `profile` / `profiles` | Default profile and named profile overlays. |
 | `image_tag`, `container_name`, `container_home`, `tmpfs_mounts` | Lower-level container settings. |
 

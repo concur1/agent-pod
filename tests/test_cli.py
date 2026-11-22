@@ -884,6 +884,8 @@ class TestRunTask:
     def test_verify_reaches_the_runner(self, project):
         assert self._main("run", "--task", "t", "--verify")["verify"] is True
         assert self._main("run", "--task", "t")["verify"] is False
+        kwargs = self._main("run", "--task", "t", "--rounds", "2")
+        assert (kwargs["verify"], kwargs["rounds"]) == (True, 2)
 
     def test_interactive_run_has_no_task(self, project):
         kwargs = self._main("run")
@@ -896,7 +898,9 @@ class TestRunTask:
             (["--task-file", "missing.md"], "cannot read --task-file"),
             (["--task", "t", "--timeout", "soon"], "--timeout"),
             (["--timeout", "5m"], "only applies to --task"),
-            (["--verify"], "--verify only applies to --task"),
+            (["--verify"], "only apply to --task"),
+            (["--rounds", "2"], "only apply to --task"),
+            (["--task", "t", "--rounds", "0"], "at least 1"),
         ],
     )
     def test_invalid_input_exits_2(self, project, capsys, argv, message):

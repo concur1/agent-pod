@@ -40,8 +40,9 @@ its contents are acted on or moved elsewhere.
 
 The verify step is built (`ap verify`, `ap run --task --verify`,
 `container/verify.py`) and `scripts/check-verify.sh` passes on the user's
-host. Next roadmap items, in order: implement→verify loop, reviewer
-profile, risk gating, auto-merge + merge queue, host-side delivery, intake,
+host. The implement→verify loop is built (`--verify` retries up to
+`verify.rounds`, `container/loop.py`); `scripts/check-loop.sh` still has to
+pass on the user's host. Next roadmap items, in order: reviewer profile, risk gating, auto-merge + merge queue, host-side delivery, intake,
 orchestrator, observability.
 
 Open question for the user (affects the feedback channel and how headless runs

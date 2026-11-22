@@ -175,6 +175,11 @@ _VERIFY_COMMANDS_DOC = (
     "config, never from the agent's branch. Unset: `ap verify` refuses to run."
 )
 _VERIFY_TIMEOUT_DOC = "Time limit for the whole verify run (`30s`, `45m`, `2h`; `0` for none)."
+_VERIFY_ROUNDS_DOC = (
+    "Attempts `ap run --task --verify` makes: after a failed verify the same "
+    "session is resumed with the failures as its next task, until verify passes, "
+    "the task fails, or this many rounds ran. `--rounds` overrides it."
+)
 
 
 class VerifyConfig(BaseModel):
@@ -182,6 +187,7 @@ class VerifyConfig(BaseModel):
 
     commands: list[str] = Field(default_factory=list, description=_VERIFY_COMMANDS_DOC)
     timeout: Duration = Field(default="30m", description=_VERIFY_TIMEOUT_DOC)
+    rounds: int = Field(default=3, ge=1, description=_VERIFY_ROUNDS_DOC)
 
 
 class VerifyOverrides(BaseModel):
@@ -193,6 +199,7 @@ class VerifyOverrides(BaseModel):
     timeout: Duration | None = Field(
         default=None, examples=["30m"], description=_VERIFY_TIMEOUT_DOC
     )
+    rounds: int | None = Field(default=None, ge=1, examples=[3], description=_VERIFY_ROUNDS_DOC)
 
 
 class HeadlessConfig(BaseModel):
@@ -208,6 +215,14 @@ class HeadlessConfig(BaseModel):
     env: dict[str, str] = Field(
         default_factory=dict,
         description="Extra environment variables for unattended runs.",
+    )
+    continue_args: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Like `args`, for a later `--verify` round: resumes the session's last "
+            "conversation with `{task}` as the next message. Empty: `args` again "
+            "(a fresh conversation)."
+        ),
     )
 
 
@@ -666,7 +681,7 @@ class ProfileConfig(BaseModel):
         examples=[{"commands": ["make check", "make test"]}],
         description=(
             "Checks `ap verify` runs on a session branch (see VerifyConfig). "
-            "`commands` and `timeout` override separately."
+            "`commands`, `timeout` and `rounds` override separately."
         ),
     )
 
