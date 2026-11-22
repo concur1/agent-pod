@@ -104,6 +104,11 @@ def _load_user_config_file(path: Path) -> UserConfig | None:
         raise ValueError(f"Invalid user config in {path}: {e}") from e
 
 
+def get_global_user_config() -> UserConfig:
+    """The global user config alone (no project layer)."""
+    return _load_user_config_file(_global_config_source()) or UserConfig()
+
+
 def get_user_config() -> UserConfig:
     """Merge the global and project user configs (project wins per key).
 
@@ -146,6 +151,7 @@ _NON_AGENT_KEYS = {
     "permitted_insecure",
     "profile",
     "profiles",
+    "risk",
 }
 
 

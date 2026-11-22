@@ -38,10 +38,11 @@ from agent_pod.container.run_result import (
     RoundResult,
     VerifyResult,
 )
-from agent_pod.container.runner import Reviewer, build_mounts, resolve_reviewer, run_review
+from agent_pod.container.runner import Assessor, build_mounts, resolve_reviewer, run_review
 from agent_pod.types import NetworkOverrides, ProfileConfig, ReviewConfig, UserConfig
 
 NOW = datetime.now(UTC)
+LOCKED_CLAUDE = locked_down(ProfileConfig(agent="claude"))
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -337,7 +338,7 @@ class TestRunReview:
 
         monkeypatch.setattr("agent_pod.container.runner._run_task", fake_run_task)
         config = get_effective_agent_config("claude", locked_down(ProfileConfig(agent="claude")))
-        reviewer = Reviewer("reviewer", "claude", locked_down(ProfileConfig(agent="claude")), 60)
+        reviewer = Assessor("review", "reviewer", "claude", LOCKED_CLAUDE, 60)
         dirs = ReviewDirs(tmp_path / "run" / "review-1")
         result = run_review(
             reviewer=reviewer,
@@ -382,7 +383,7 @@ class TestRunReview:
 
     def test_unknown_branch(self, monkeypatch, repo, tmp_path):
         monkeypatch.setattr("agent_pod.container.runner.BASE_STATE_DIR", tmp_path / "state")
-        reviewer = Reviewer("reviewer", "claude", locked_down(ProfileConfig(agent="claude")), 60)
+        reviewer = Assessor("review", "reviewer", "claude", LOCKED_CLAUDE, 60)
         result = run_review(
             reviewer=reviewer,
             cwd=repo,

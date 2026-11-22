@@ -44,8 +44,11 @@ host. The implement→verify loop is built (`--verify` retries up to
 `verify.rounds`, `container/loop.py`); `scripts/check-loop.sh` still has to
 pass on the user's host. The reviewer is built (`ap review`, `--review`,
 `container/review.py`, `container/agent_output.py`); `scripts/check-review.sh`
-still has to pass on the user's host. Next roadmap items, in order:
-risk gating, auto-merge + merge queue, host-side delivery, intake,
+still has to pass on the user's host. Risk is assessed by an agent against
+plain-language `risk:` rules from `main`'s `.agent-pod.yaml` (`ap risk`,
+`container/risk.py`); `scripts/check-risk.sh` still has to pass on the user's
+host. Next roadmap items, in order: auto-merge + merge queue (acting on the
+tier), host-side delivery, intake,
 orchestrator, observability.
 
 Open question for the user (affects the feedback channel and how headless runs

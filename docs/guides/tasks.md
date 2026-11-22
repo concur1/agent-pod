@@ -231,6 +231,63 @@ with `approved`, or with `review_unavailable` when the review errored or timed
 out; `result.json` records each round's `review`, and the reviewer's output is
 in `output.log` under `=== agent-pod: review (round n) ===`.
 
+## How risky is the change
+
+Before work is merged, `ap` can have an agent judge how risky a change is —
+`low`, `medium` or `high` — against rules your project writes in plain
+language. For now the tier is recorded; later the merge queue will use it to
+decide between merging automatically, opening a PR, or requiring your review.
+
+```yaml title=".agent-pod.yaml"
+risk:
+  high:
+    - anything that touches security: authentication, secrets, permissions
+    - any change you're unsure about        # (1)!
+  medium:
+    - changes to public APIs or the config format
+  low:
+    - changes that could only affect uptime or performance
+    - documentation and tests-only changes
+  profile: reviewer                         # (2)!
+```
+
+1. There is no fallback tier: a change no rule describes gets the tier the
+   agent judges right. Say what you want for the unclear cases as a rule.
+2. The agent that judges; default: `review.profile`. It runs locked down like
+   the reviewer, as its own `<session>-risk` session.
+
+```sh
+ap risk crisp-lamp            # (1)!
+ap risk crisp-lamp --json
+```
+
+1. Prints the tier on stdout. After a `--verify` run that passed (and whose
+   review approved), the same assessment runs on its own — whenever a `risk:`
+   block is configured, or `--review` was given — and lands in `result.json`
+   as `risk`.
+
+```text
+Risk high (rule 1: anything that touches security): src/auth.py:40 — changes token expiry
+```
+
+How the tier is decided:
+
+- **The rules come from your mainline branch.** `ap` reads the `risk:` block
+  from `main`'s committed `.agent-pod.yaml` (plus your global config), never
+  from your working tree or the agent's branch — an agent can't rewrite the
+  rules it is judged by, and your own edits count once they're merged.
+- **The agent answers with a tier and the rules it applied**, numbered as in
+  its prompt, with evidence. `ap` keeps the higher of its tier and the highest
+  tier among the rules it cited, so a `low` answer citing a high rule is
+  `high`.
+- **Anything unusable is `high`**: rules that can't be read, an answer that's
+  missing or malformed or cites a rule that doesn't exist, or a timeout.
+- **What it can't rule out**: the agent reads a diff the implementing agent
+  wrote, which may try to talk it down ("a trivial docs change"). Its prompt
+  says to judge what the change does, not what it says about itself, and a
+  different model than the implementer's helps — but treat `high` as "a
+  person decides".
+
 ## Set limits
 
 ```yaml title=".agent-pod.yaml"

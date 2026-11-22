@@ -22,6 +22,8 @@ from agent_pod.types import (
     FlakeOverrides,
     NetworkOverrides,
     PassthroughEnv,
+    ReviewOverrides,
+    RiskConfig,
     UserConfig,
     VerifyOverrides,
 )
@@ -54,10 +56,22 @@ GROUPS: list[tuple[str, str, type[BaseModel]]] = [
         NetworkOverrides,
     ),
     (
+        "`risk` entries",
+        "`risk` holds the rules an agent judges each change's risk tier against. It is "
+        "read from the mainline branch's committed `.agent-pod.yaml` (and the global "
+        "config), never from a working tree or an agent's branch.",
+        RiskConfig,
+    ),
+    (
         "`verify` entries",
         "`verify` declares the checks `ap verify` / `ap run --task --verify` run on a "
         "session branch.",
         VerifyOverrides,
+    ),
+    (
+        "`review` entries",
+        "`review` picks the profile that reviews a session branch, and its time limit.",
+        ReviewOverrides,
     ),
 ]
 
