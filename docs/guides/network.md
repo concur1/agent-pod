@@ -12,9 +12,22 @@ what a project needs.
 
 ## Turn the allowlist on
 
+Set it in a repo's `.agent-pod.yaml` to restrict every session in that repo
+(it wins over the global `~/.agent-pod.yaml`):
+
 ```yaml title=".agent-pod.yaml"
 network:
   mode: allowlist
+```
+
+or on a profile, to restrict only sessions run with it (`ap run locked`):
+
+```yaml title="~/.agent-pod.yaml"
+profiles:
+  locked:
+    network:
+      mode: allowlist
+      allow: [pypi.org]
 ```
 
 ## Allow a host

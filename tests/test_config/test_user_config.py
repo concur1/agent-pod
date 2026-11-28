@@ -385,6 +385,37 @@ class TestProfileEffectiveConfig:
         assert config.flake.allow_unfree is True
 
 
+class TestNetworkRestriction:
+    """The network is unrestricted by default; a repo or profile can lock it down."""
+
+    def _network(self, profile: str = "default"):
+        return get_effective_agent_config("pi", get_user_config().effective(profile)).network
+
+    def test_unrestricted_by_default(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, yaml.safe_dump({"agent": "pi"}))
+        assert self._network().mode == "full"
+
+    def test_repo_config_restricts_over_global(self, isolated_paths):
+        _write(isolated_paths, CONFIG_NAME, yaml.safe_dump({"network": {"mode": "full"}}))
+        _write(
+            isolated_paths,
+            f"project/{CONFIG_NAME}",
+            yaml.safe_dump({"network": {"mode": "allowlist", "allow": ["pypi.org"]}}),
+        )
+        network = self._network()
+        assert network.mode == "allowlist"
+        assert network.allow == ["pypi.org"]
+
+    def test_profile_restricts_over_top_level(self, isolated_paths):
+        _write(
+            isolated_paths,
+            CONFIG_NAME,
+            yaml.safe_dump({"profiles": {"locked": {"network": {"mode": "allowlist"}}}}),
+        )
+        assert self._network().mode == "full"
+        assert self._network("locked").mode == "allowlist"
+
+
 class TestGlobalConfigLocation:
     def test_old_location_is_read_with_a_move_hint(self, isolated_paths, capsys):
         _write(isolated_paths, f".config/container-agents/{CONFIG_NAME}", "agent: opencode\n")
