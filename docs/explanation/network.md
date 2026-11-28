@@ -4,7 +4,8 @@ title: Network egress
 
 # Network egress
 
-How the network allowlist is enforced, and what it does and doesn't protect.
+How the network allowlist (`network: {mode: allowlist}`; the default is
+`full`, unrestricted) is enforced, and what it does and doesn't protect.
 
 ## Why filter at all
 
@@ -63,5 +64,5 @@ used.
   which is safe but can be confusing; see
   [the how-to](../guides/network.md#tools-that-dont-use-the-proxy).
 
-`network: {mode: full}` turns all of this off. `mode: none` goes further and
+`network: {mode: full}`, the default, turns all of this off. `mode: none` goes further and
 gives the agent no network at all.

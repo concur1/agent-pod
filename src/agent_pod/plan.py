@@ -72,7 +72,7 @@ def build_plan(
     user_cfg: ProfileConfig | None = None,
     env: Mapping[str, str] | None = None,
     cwd: Path | None = None,
-    ephemeral: bool = False,
+    ephemeral: bool = True,
     profile: str = "default",
 ) -> Plan:
     """Preview an agent run under a profile's effective config.

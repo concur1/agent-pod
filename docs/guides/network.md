@@ -4,13 +4,22 @@ title: How to allow network access
 
 # How to allow network access
 
-By default an agent can only reach the hosts it needs to run — its model API —
-and nothing else: no package registries, no GitHub, no arbitrary websites.
-This guide shows how to open up exactly what a project needs.
+By default an agent has unrestricted outbound network. Setting
+`network: {mode: allowlist}` limits it to the hosts it needs to run — its model
+API — and nothing else: no package registries, no GitHub, no arbitrary
+websites. This guide shows how to turn the allowlist on and open up exactly
+what a project needs.
+
+## Turn the allowlist on
+
+```yaml title=".agent-pod.yaml"
+network:
+  mode: allowlist
+```
 
 ## Allow a host
 
-Add it to `network.allow` in the project's `.agent-pod.yaml` (or the global
+With `mode: allowlist` set, add it to `network.allow` in the project's `.agent-pod.yaml` (or the global
 config, for every project):
 
 ```yaml title=".agent-pod.yaml"
@@ -61,7 +70,7 @@ Two other refusals can appear in the log, and neither can be allowlisted:
 
 ## Common hosts
 
-Nothing here is allowed by default; add what a project uses.
+In `allowlist` mode none of these is allowed until you add it.
 
 | Need | Hosts |
 |---|---|
@@ -92,12 +101,12 @@ refusal log. Use HTTPS remotes and proxy-aware tools.
 
 ```yaml
 network:
-  mode: full    # unrestricted outbound network, as before allowlisting
+  mode: full    # unrestricted outbound network (the default)
 # mode: none    # no network at all
 ```
 
-`full` is the escape hatch if a tool can't work through a proxy; prefer
-narrowing it to one profile.
+If the allowlist is on at the top level, `full` in one profile is the escape
+hatch for a tool that can't work through a proxy.
 
 See [Network egress](../explanation/network.md) for how the allowlist is
 enforced and what it does and doesn't protect against.

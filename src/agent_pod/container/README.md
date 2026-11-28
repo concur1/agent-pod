@@ -237,7 +237,7 @@ or follows a run's log. `resources` adds `--cpus`/`--memory`/`--pids-limit` to e
 
 Network egress (`egress.py`), per the config's `network.mode`:
 
-- **`allowlist` (default):** `start_egress` creates `<instance>-net` with
+- **`allowlist`:** `start_egress` creates `<instance>-net` with
   `--internal --disable-dns` (no route out, no gateway, no DNS) and starts the
   `<instance>-egress` proxy (image `agent-pod/egress:spike`, built by
   `ensure_egress_image` from `egress_proxy/flake.nix`) on that network at
@@ -250,7 +250,7 @@ Network egress (`egress.py`), per the config's `network.mode`:
   On exit `_finish_egress` removes proxy and network (signals ignored) and
   prints a summary of refusals with a paste-ready `network.allow` snippet;
   `sweep_orphan_egress` removes those left by a killed `ap` at the next launch.
-- **`full`:** no network flags (podman's default bridge). **`none`:**
+- **`full` (default):** no network flags (podman's default bridge). **`none`:**
   `--network=none`.
 
 `run_agent` does **not** `exec` podman; it runs it as a child process and

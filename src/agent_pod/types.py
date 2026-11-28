@@ -82,10 +82,10 @@ NetworkMode = Literal["allowlist", "full", "none"]
 
 
 _NETWORK_MODE_DOC = (
-    "`allowlist` (default): the agent has no route out and no DNS; HTTP(S) goes "
-    "through an egress proxy that only connects to the agent's `required_hosts` "
-    "plus `allow`, and only to public addresses. `full`: unrestricted outbound "
-    "network. `none`: no network at all."
+    "`full` (default): unrestricted outbound network. `allowlist`: the agent has "
+    "no route out and no DNS; HTTP(S) goes through an egress proxy that only "
+    "connects to the agent's `required_hosts` plus `allow`, and only to public "
+    "addresses. `none`: no network at all."
 )
 _NETWORK_ALLOW_DOC = (
     "Hosts the agent may reach in `allowlist` mode, on top of its `required_hosts`: "
@@ -97,7 +97,7 @@ _NETWORK_ALLOW_DOC = (
 class NetworkConfig(BaseModel):
     """Sandbox egress: which hosts the agent may reach."""
 
-    mode: NetworkMode = Field(default="allowlist", description=_NETWORK_MODE_DOC)
+    mode: NetworkMode = Field(default="full", description=_NETWORK_MODE_DOC)
     allow: list[HostPattern] = Field(
         default_factory=list,
         examples=[["pypi.org", "*.pythonhosted.org"]],

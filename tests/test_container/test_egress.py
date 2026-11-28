@@ -30,8 +30,8 @@ def _egress(tmp_path) -> Egress:
 
 
 class TestConfig:
-    def test_defaults_to_an_empty_allowlist(self):
-        assert NetworkConfig() == NetworkConfig(mode="allowlist", allow=[])
+    def test_defaults_to_full_network(self):
+        assert NetworkConfig() == NetworkConfig(mode="full", allow=[])
 
     def test_hosts_are_normalized(self):
         assert NetworkConfig(allow=["API.DeepSeek.com.", "*.Example.org"]).allow == [
@@ -107,7 +107,7 @@ class TestWiring:
 
     def test_network_summary(self):
         claude = get_effective_agent_config(
-            "claude", ProfileConfig(network=NetworkOverrides(allow=["pypi.org"]))
+            "claude", ProfileConfig(network=NetworkOverrides(mode="allowlist", allow=["pypi.org"]))
         )
         lines = network_summary(claude)
         assert lines[0].startswith("Allowlist")
@@ -118,7 +118,9 @@ class TestWiring:
             "- downloads.claude.ai (required by the agent)",
             "- pypi.org",
         ]
-        pi = get_effective_agent_config("pi", ProfileConfig())
+        pi = get_effective_agent_config(
+            "pi", ProfileConfig(network=NetworkOverrides(mode="allowlist"))
+        )
         assert network_summary(pi)[-1] == "- (none)"
         full = pi.model_copy(update={"network": NetworkConfig(mode="full")})
         assert "no restriction" in network_summary(full)[0]

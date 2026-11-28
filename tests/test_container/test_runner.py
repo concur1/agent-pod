@@ -54,7 +54,7 @@ from agent_pod.types import (
 
 @pytest.fixture(autouse=True)
 def _stub_egress(monkeypatch, tmp_path):
-    """Allowlist is the default network mode; never build or start a real proxy."""
+    """Never build or start a real proxy in allowlist-mode runs."""
     started = []
 
     def fake_start(instance, allowed, log_dir):
@@ -1491,7 +1491,9 @@ class TestRunAgentEgress:
         return captured["args"]
 
     def test_allowlist_routes_through_the_proxy(self, tmp_path, monkeypatch, _stub_egress):
-        cfg = ProfileConfig(ephemeral=False, network=NetworkOverrides(allow=["pypi.org"]))
+        cfg = ProfileConfig(
+            ephemeral=False, network=NetworkOverrides(mode="allowlist", allow=["pypi.org"])
+        )
         args = self._run(monkeypatch, tmp_path, user_cfg=cfg)
 
         ((egress, allowed),) = _stub_egress
@@ -1527,7 +1529,8 @@ class TestRunAgentEgress:
             egress, _ = _stub_egress[0]
             (egress.log_dir / "denied.log").write_text("BLOCK 3 pypi.org\n")
 
-        self._run(monkeypatch, tmp_path, user_cfg=ProfileConfig(ephemeral=False), on_run=block)
+        cfg = ProfileConfig(ephemeral=False, network=NetworkOverrides(mode="allowlist"))
+        self._run(monkeypatch, tmp_path, user_cfg=cfg, on_run=block)
 
         err = capsys.readouterr().err
         assert "Blocked egress this session: pypi.org (3x)" in err

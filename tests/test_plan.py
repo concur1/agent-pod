@@ -10,11 +10,14 @@ from agent_pod.container.runner import Mount
 from agent_pod.plan import EnvVar, Plan, build_plan, render_plan
 from agent_pod.types import (
     FileMount,
+    NetworkConfig,
     NetworkOverrides,
     PassthroughEnv,
     ProfileConfig,
     ResourcesConfig,
 )
+
+ALLOWLIST = ProfileConfig(network=NetworkOverrides(mode="allowlist"))
 
 
 def _envs(*names: str) -> list[PassthroughEnv]:
@@ -114,9 +117,12 @@ class TestBuildPlan:
         assert _tagged("EXAMPLE_TOKEN") is True
         assert _tagged("EXAMPLE_PROJECT_ID") is False
 
-    def test_default_internal_envs_are_the_proxy_vars(self, isolated):
-        """Allowlist is the default network mode: agent-pod sets the proxy vars."""
-        plan = build_plan(agent="pi", env={})
+    def test_default_network_sets_no_proxy_vars(self, isolated):
+        """Full is the default network mode: no proxy, so no proxy vars."""
+        assert build_plan(agent="pi", env={}).envs == []
+
+    def test_allowlist_internal_envs_are_the_proxy_vars(self, isolated):
+        plan = build_plan(agent="pi", env={}, user_cfg=ALLOWLIST)
         assert [e.name for e in plan.envs] == list(PROXY_ENV_NAMES)
         assert all(e.internal for e in plan.envs)
 
@@ -170,9 +176,7 @@ class TestBuildPlan:
         assert "ephemeral-git-workflow" in content
         assert "rest of this file" in content
         internal = {e.name: e for e in plan.envs if e.internal}
-        assert set(internal) == {"AP_BRANCH", "AP_NAMESPACE", "AP_BASE", "AP_WORKTREE"} | set(
-            PROXY_ENV_NAMES
-        )
+        assert set(internal) == {"AP_BRANCH", "AP_NAMESPACE", "AP_BASE", "AP_WORKTREE"}
         # Values never appear in the plan; the entrypoint gets them via podman -e.
         rendered = render_plan(plan, color=False)
         env_section = rendered.split("ENVIRONMENT VARIABLES")[1].split("GIT EXPORT")[0]
@@ -330,6 +334,7 @@ class TestRenderPlan:
         passthrough_config(
             "opencode",
             passthrough_envs=_envs("OPENAI_API_KEY", "EXAMPLE_PROJECT_ID"),
+            network=NetworkConfig(mode="allowlist"),
         )
 
         build_plan(agent="opencode", env={"OPENAI_API_KEY": "v"})
@@ -466,8 +471,8 @@ class TestRenderPlan:
         # Every read/write row precedes every read-only row.
         assert max(rw) < min(ro)
 
-    def test_network_section_shows_allowlist_by_default(self, isolated):
-        plan = build_plan(agent="claude", env={})
+    def test_network_section_shows_allowlist(self, isolated):
+        plan = build_plan(agent="claude", env={}, user_cfg=ALLOWLIST)
         out = render_plan(plan, color=False)
         section = out.split("NETWORK & CAPABILITIES")[1]
         assert "Allowlist" in section
@@ -475,7 +480,7 @@ class TestRenderPlan:
         assert "mcp-proxy.anthropic.com (required by the agent)" in section
 
     def test_network_section_lists_configured_hosts(self, isolated):
-        cfg = ProfileConfig(network=NetworkOverrides(allow=["api.deepseek.com"]))
+        cfg = ProfileConfig(network=NetworkOverrides(mode="allowlist", allow=["api.deepseek.com"]))
         out = render_plan(build_plan(agent="pi", env={}, user_cfg=cfg), color=False)
         assert "  - api.deepseek.com\n" in out
         assert "(none)" not in out

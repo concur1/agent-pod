@@ -96,7 +96,7 @@ Each entry of the `passthrough_envs` list; every forwarded variable needs a desc
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `mode` | `allowlist \| full \| none \| null` | `null` | `allowlist` (default): the agent has no route out and no DNS; HTTP(S) goes through an egress proxy that only connects to the agent's `required_hosts` plus `allow`, and only to public addresses. `full`: unrestricted outbound network. `none`: no network at all. |
+| `mode` | `allowlist \| full \| none \| null` | `null` | `full` (default): unrestricted outbound network. `allowlist`: the agent has no route out and no DNS; HTTP(S) goes through an egress proxy that only connects to the agent's `required_hosts` plus `allow`, and only to public addresses. `none`: no network at all. |
 | `allow` | `list[str] \| null` | `null` | Hosts the agent may reach in `allowlist` mode, on top of its `required_hosts`: exact hostnames or `*.domain` for any subdomain. Empty by default; a blocked request names the host to add here. Replaces (does not extend) the list from a lower layer, so a profile that sets it must repeat the top-level hosts it needs. |
 
 ### `risk` entries

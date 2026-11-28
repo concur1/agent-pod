@@ -59,7 +59,7 @@ Common ones; agent-pod's `docs/reference/config.md` and the annotated
 | `extra_packages` | Nix packages added to the image (e.g. `uv`, `jq`); shorthand for `flake.extra_packages`. |
 | `flake` | Image/flake overrides: `dir`, `extra_packages`, `allow_unfree`, `permitted_insecure`. |
 | `prompt` | Custom text injected into the generated agent instructions. |
-| `network` | Egress: `mode` (`allowlist` default, `full`, `none`) and `allow` (extra hosts). See below. |
+| `network` | Egress: `mode` (`full` default, `allowlist`, `none`) and `allow` (extra hosts). See below. |
 | `resources` | Container limits for every run: `cpus`, `memory` (e.g. `4g`), `pids`. |
 | `task_timeout` | Time limit for `ap run --task` runs (`45m`, `2h`; `0` for none; default `60m`). |
 | `verify` | Checks `ap verify` / `ap run --task --verify` run on a session branch without the agent: `commands` (e.g. `[make check, make test]`), `timeout` (default `30m`) and `rounds` (attempts with `--verify`, default `3`). They run in the same image, so a check needing a tool (exit `127`) needs it in `extra_packages`. |
@@ -137,11 +137,12 @@ aborts the launch with an error. Credential-looking names are flagged `[secret]`
 
 ## Network access (`network`)
 
-By default the sandbox has **no direct route out and no DNS**. HTTP(S) goes
-through an egress proxy (`HTTPS_PROXY` is set) that only connects to the
+By default (`mode: full`) the sandbox has unrestricted outbound network. With
+`network: {mode: allowlist}` it has **no direct route out and no DNS**. HTTP(S)
+goes through an egress proxy (`HTTPS_PROXY` is set) that only connects to the
 agent's own required hosts (e.g. its model API) plus `network.allow`, and only
-to public addresses. Nothing else is allowed by default — not package
-registries, not GitHub.
+to public addresses. Nothing else is allowed — not package registries, not
+GitHub.
 
 **Recognising a block:** the request fails with
 `403 Blocked by agent-pod: add <host> to network.allow in .agent-pod.yaml`
@@ -192,8 +193,8 @@ Common hosts:
 Downloads often redirect to CDN hosts not listed here; after a failed run,
 `denied.log` names exactly which ones to add.
 
-`network: {mode: full}` removes the restriction entirely and `{mode: none}`
-removes networking; both are the user's call, not something to switch to
+Switching between `{mode: allowlist}`, `{mode: full}` (no restriction) and
+`{mode: none}` (no networking) is the user's call, not something to switch to
 quietly.
 
 ## Rules
