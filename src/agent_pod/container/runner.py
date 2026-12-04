@@ -1020,6 +1020,24 @@ def missing_passthrough_envs(config: AgentConfig, env: Mapping[str, str]) -> lis
     return [entry.name for entry in config.passthrough_envs if entry.name not in env]
 
 
+# Relabelling these for SELinux would change what other host programs may
+# access (podman refuses some outright); the Nix store is read-only.
+NO_RELABEL_DIRS = tuple(
+    Path(p) for p in ("/usr", "/etc", "/nix", "/bin", "/sbin", "/lib", "/lib64", "/boot")
+)
+
+
+def relabel_safe(host_path: Path, home: Path) -> bool:
+    """Whether podman may relabel `host_path` (`:z`) without touching host-wide trees.
+
+    Symlinks are resolved: a home-manager dotfile points into /nix/store.
+    """
+    path = host_path.resolve()
+    if home.resolve().is_relative_to(path):
+        return False
+    return not any(path.is_relative_to(d) for d in NO_RELABEL_DIRS)
+
+
 def _podman_command(
     *,
     agent_name: str,
@@ -1061,11 +1079,16 @@ def _podman_command(
     if use_bash:
         cmd += ["--entrypoint", "bash"]
 
+    unlabelled = [m for m in mounts if m.host_path and not relabel_safe(m.host_path, Path.home())]
+    if unlabelled:
+        cmd += ["--security-opt", "label=disable"]
+
     for mount in mounts:
         if mount.tmpfs:
             cmd += ["--tmpfs", mount.container_path]
-        else:
-            cmd += ["-v", f"{mount.host_path}:{mount.container_path}:{mount.mode},z"]
+            continue
+        label = "" if mount in unlabelled else ",z"
+        cmd += ["-v", f"{mount.host_path}:{mount.container_path}:{mount.mode}{label}"]
 
     for device in config.devices:
         cmd += ["--device", device]

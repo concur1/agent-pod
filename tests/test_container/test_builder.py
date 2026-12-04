@@ -44,8 +44,8 @@ def _fake_run(calls, load_ref=None):
         if cmd[:2] == ["podman", "run"] and "check-extra-packages.nix" in cmd[-1]:
             # Satisfy the extra_packages pre-flight eval: nothing is flagged.
             for i, v in enumerate(cmd):
-                if v == "-v" and cmd[i + 1].endswith(":/out"):
-                    host = Path(cmd[i + 1][: -len(":/out")])
+                if v == "-v" and cmd[i + 1].endswith(":/out:rw,z"):
+                    host = Path(cmd[i + 1][: -len(":/out:rw,z")])
                     (host / "extra-packages-check.json").write_text("[]")
         return MagicMock(returncode=0)
 
@@ -155,8 +155,8 @@ class TestCheckExtraPackages:
         def fake(cmd, **kw):
             calls.append(cmd)
             for i, v in enumerate(cmd):
-                if v == "-v" and cmd[i + 1].endswith(":/out"):
-                    host = Path(cmd[i + 1][: -len(":/out")])
+                if v == "-v" and cmd[i + 1].endswith(":/out:rw,z"):
+                    host = Path(cmd[i + 1][: -len(":/out:rw,z")])
                     (host / "extra-packages-check.json").write_text(json_text)
             return MagicMock(returncode=0)
 
@@ -172,6 +172,8 @@ class TestCheckExtraPackages:
         nix_cmd = calls[0]
         assert nix_cmd[:4] == ["podman", "run", "--rm", "-v"]
         assert f"{NIX_STORE_VOLUME}:/nix" in nix_cmd
+        assert any(a.endswith(":/src:ro,z") for a in nix_cmd)
+        assert any(a.endswith(":/out:rw,z") for a in nix_cmd)
         assert "check-extra-packages.nix" in nix_cmd[-1]
 
     def test_empty_list_skips_podman(self, monkeypatch, tmp_path):
@@ -416,9 +418,9 @@ class TestBuildImage:
         # The flake is mounted read-only at /src from a staged build context
         # (flake.nix + flake.lock + generated extra-packages.nix), not the
         # possibly read-only bundled flake dir directly.
-        src_mount = next(v for v in nix_cmd if v.endswith(":/src:ro"))
-        assert src_mount != f"{flake_dir}:/src:ro"
-        assert Path(src_mount[: -len(":/src:ro")]).name.startswith("agent-pod-flake-")
+        src_mount = next(v for v in nix_cmd if v.endswith(":/src:ro,z"))
+        assert src_mount != f"{flake_dir}:/src:ro,z"
+        assert Path(src_mount[: -len(":/src:ro,z")]).name.startswith("agent-pod-flake-")
         script = nix_cmd[-1]
         assert "build /src#image -o /tmp/image" in script
         assert "sandbox false" in script
@@ -461,8 +463,8 @@ class TestBuildImage:
         # The /src mount source is a staged temp context, not the flake dir.
         # calls[0] is the extra_packages pre-flight eval; calls[1] is the nix build.
         nix_cmd = calls[1]
-        src_mount = next(v for v in nix_cmd if v.endswith(":/src:ro"))
-        assert src_mount != f"{flake_dir}:/src:ro"
+        src_mount = next(v for v in nix_cmd if v.endswith(":/src:ro,z"))
+        assert src_mount != f"{flake_dir}:/src:ro,z"
 
     def test_flake_path_stages_generated_config(self, monkeypatch, capsys, tmp_path):
         """allow_unfree/permitted_insecure flow into the staged flake-config.nix."""

@@ -136,6 +136,16 @@ agent's list (`get_effective_agent_config` in `loader.py`) rather than
 replacing it, so a user can add their own file/dir entries without dropping the
 agent's built-ins.
 
+## SELinux labels
+
+Every bind mount gets `:z` (shared label), so SELinux hosts such as Fedora
+Atomic let `container_t` write to it; hosts without SELinux, and Docker,
+ignore it. The helper containers in `builder.py` mount their `/src` and `/out`
+the same way. A mount that must not be relabelled (`relabel_safe` in
+`runner.py`: `$HOME` or an ancestor, `/usr`, `/etc`, `/nix`, ..., symlinks
+resolved) keeps no label, and that container runs with
+`--security-opt label=disable` instead.
+
 ## Plan (`plan.py`)
 
 `ap plan <agent>` builds the same mount list as the runner (`build_mounts` in

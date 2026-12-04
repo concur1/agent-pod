@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,14 +28,17 @@ from agent_pod.container.run_result import (
 from agent_pod.container.runner import (
     Assessor,
     Launch,
+    Mount,
     RiskSetup,
     TaskRun,
     _launch,
+    _podman_command,
     _run_podman,
     _run_task,
     build_mounts,
     ensure_host_paths,
     prune_matching_branch,
+    relabel_safe,
     resolve_run,
     run_agent,
     tidy_noop_branches,
@@ -1979,3 +1983,56 @@ class TestRunTask:
         code, timed_out = _run_task(["sleep", "1.5"], "inst", tmp_path / "log", 1)
         assert (code, timed_out) == (124, True)
         assert stopped == [["podman", "stop", "-t", "10", "--ignore", "inst"]]
+
+
+class TestSelinuxLabels:
+    @pytest.mark.parametrize(
+        ("path", "safe"),
+        [
+            ("/home/o/projects/x", True),
+            ("/home/o/.config/app.json", True),
+            ("/tmp/agent-pod-out", True),
+            ("/home/o", False),
+            ("/home", False),
+            ("/", False),
+            ("/etc/hosts", False),
+            ("/usr/share/x", False),
+            ("/nix/store/abc-dotfile", False),
+        ],
+    )
+    def test_relabel_safe(self, path, safe):
+        assert relabel_safe(Path(path), Path("/home/o")) is safe
+
+    def test_symlink_into_nix_store_is_not_relabelled(self, tmp_path):
+        link = tmp_path / ".gitconfig"
+        link.symlink_to("/nix/store/abc-gitconfig")
+        assert not relabel_safe(link, tmp_path / "home")
+
+    def _command(self, monkeypatch, tmp_path, mounts):
+        monkeypatch.setattr("agent_pod.container.runner.Path.home", lambda: tmp_path / "home")
+        return _podman_command(
+            agent_name="claude",
+            config=get_agent_config("claude"),
+            instance_name="i",
+            session="s",
+            use_bash=False,
+            extra_args=[],
+            env={},
+            mounts=mounts,
+        )
+
+    def test_mounts_relabelled_shared(self, monkeypatch, tmp_path):
+        mount = Mount(tmp_path / "repo", "/repo", "rw", "repo")
+        cmd = self._command(monkeypatch, tmp_path, [mount])
+        assert f"{tmp_path / 'repo'}:/repo:rw,z" in cmd
+        assert "label=disable" not in cmd
+
+    def test_protected_mount_disables_labels_instead(self, monkeypatch, tmp_path):
+        mounts = [
+            Mount(tmp_path / "repo", "/repo", "rw", "repo"),
+            Mount(Path("/etc/hosts"), "/etc/hosts", "ro", "file"),
+        ]
+        cmd = self._command(monkeypatch, tmp_path, mounts)
+        assert cmd[cmd.index("--security-opt") + 1] == "label=disable"
+        assert "/etc/hosts:/etc/hosts:ro" in cmd
+        assert f"{tmp_path / 'repo'}:/repo:rw,z" in cmd
