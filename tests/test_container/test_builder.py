@@ -1,5 +1,6 @@
 """Tests for container builder module."""
 
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -18,6 +19,17 @@ from agent_pod.container.builder import (
     generate_runtime_dockerfile,
 )
 from agent_pod.types import AgentConfig, FlakeConfig
+
+
+def bind_mounts(cmd: list[str]) -> dict[str, tuple[Path, set[str]]]:
+    """A podman command's host bind mounts: container path -> (host path, options)."""
+    mounts = {}
+    for flag, spec in pairwise(cmd):
+        if flag != "-v" or not spec.startswith("/"):
+            continue
+        host, container, *options = spec.split(":")
+        mounts[container] = (Path(host), set(",".join(options).split(",")))
+    return mounts
 
 
 def _fake_run(calls, load_ref=None):
@@ -43,10 +55,7 @@ def _fake_run(calls, load_ref=None):
             return MagicMock(returncode=1)
         if cmd[:2] == ["podman", "run"] and "check-extra-packages.nix" in cmd[-1]:
             # Satisfy the extra_packages pre-flight eval: nothing is flagged.
-            for i, v in enumerate(cmd):
-                if v == "-v" and cmd[i + 1].endswith(":/out:rw,z"):
-                    host = Path(cmd[i + 1][: -len(":/out:rw,z")])
-                    (host / "extra-packages-check.json").write_text("[]")
+            (bind_mounts(cmd)["/out"][0] / "extra-packages-check.json").write_text("[]")
         return MagicMock(returncode=0)
 
     return fake, dockerfiles
@@ -154,10 +163,7 @@ class TestCheckExtraPackages:
 
         def fake(cmd, **kw):
             calls.append(cmd)
-            for i, v in enumerate(cmd):
-                if v == "-v" and cmd[i + 1].endswith(":/out:rw,z"):
-                    host = Path(cmd[i + 1][: -len(":/out:rw,z")])
-                    (host / "extra-packages-check.json").write_text(json_text)
+            (bind_mounts(cmd)["/out"][0] / "extra-packages-check.json").write_text(json_text)
             return MagicMock(returncode=0)
 
         monkeypatch.setattr("agent_pod.container.builder.subprocess.run", fake)
@@ -172,8 +178,6 @@ class TestCheckExtraPackages:
         nix_cmd = calls[0]
         assert nix_cmd[:4] == ["podman", "run", "--rm", "-v"]
         assert f"{NIX_STORE_VOLUME}:/nix" in nix_cmd
-        assert any(a.endswith(":/src:ro,z") for a in nix_cmd)
-        assert any(a.endswith(":/out:rw,z") for a in nix_cmd)
         assert "check-extra-packages.nix" in nix_cmd[-1]
 
     def test_empty_list_skips_podman(self, monkeypatch, tmp_path):
@@ -418,9 +422,10 @@ class TestBuildImage:
         # The flake is mounted read-only at /src from a staged build context
         # (flake.nix + flake.lock + generated extra-packages.nix), not the
         # possibly read-only bundled flake dir directly.
-        src_mount = next(v for v in nix_cmd if v.endswith(":/src:ro,z"))
-        assert src_mount != f"{flake_dir}:/src:ro,z"
-        assert Path(src_mount[: -len(":/src:ro,z")]).name.startswith("agent-pod-flake-")
+        src_host, src_options = bind_mounts(nix_cmd)["/src"]
+        assert "ro" in src_options
+        assert src_host != flake_dir
+        assert src_host.name.startswith("agent-pod-flake-")
         script = nix_cmd[-1]
         assert "build /src#image -o /tmp/image" in script
         assert "sandbox false" in script
@@ -463,8 +468,7 @@ class TestBuildImage:
         # The /src mount source is a staged temp context, not the flake dir.
         # calls[0] is the extra_packages pre-flight eval; calls[1] is the nix build.
         nix_cmd = calls[1]
-        src_mount = next(v for v in nix_cmd if v.endswith(":/src:ro,z"))
-        assert src_mount != f"{flake_dir}:/src:ro,z"
+        assert bind_mounts(nix_cmd)["/src"][0] != flake_dir
 
     def test_flake_path_stages_generated_config(self, monkeypatch, capsys, tmp_path):
         """allow_unfree/permitted_insecure flow into the staged flake-config.nix."""
@@ -645,3 +649,28 @@ class TestBuildImage:
             build_image("pi", config)
         assert excinfo.value.code == 1
         assert "nix build of the flake image failed" in capsys.readouterr().err
+
+
+class TestHelperContainersOnSelinux:
+    """Helper containers write to host dirs, so SELinux hosts need them relabelled."""
+
+    def test_build_and_preflight_bind_mounts_are_shared_relabelled(self, monkeypatch, tmp_path):
+        flake_cfg, _ = _flake_config(tmp_path, agent="pi", extra=["uv"])
+        config = AgentConfig(
+            flake=flake_cfg,
+            image_tag="localhost/pi-sandbox:latest",
+            container_name="pi",
+            container_home="/root",
+        )
+        monkeypatch.setattr("agent_pod.container.builder.CACHE_DIR", tmp_path / "cache")
+        calls = []
+        fake_run, _ = _fake_run(calls, load_ref="agent-pod/pi:spike")
+        monkeypatch.setattr("agent_pod.container.builder.subprocess.run", fake_run)
+        build_image("pi", config)
+
+        runs = [cmd for cmd in calls if cmd[:2] == ["podman", "run"]]
+        assert len(runs) == 2
+        for cmd in runs:
+            mounts = bind_mounts(cmd)
+            assert set(mounts) == {"/src", "/out"}
+            assert all("z" in options for _, options in mounts.values())
